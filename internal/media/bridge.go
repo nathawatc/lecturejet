@@ -113,6 +113,7 @@ func ProbeVAAPI(device, codec string, width, height int) error {
 type AudioDecoder struct {
 	ptr      *C.LJAudioDecoder
 	channels int
+	ctx      context.Context
 	cancel   *cancelHandle
 }
 
@@ -140,7 +141,7 @@ func OpenAudio(ctx context.Context, path string, channels int, rnnoise bool, str
 		}
 		return nil, cError(errorText, "opening audio decoder failed")
 	}
-	return &AudioDecoder{ptr: ptr, channels: channels, cancel: cancel}, nil
+	return &AudioDecoder{ptr: ptr, channels: channels, ctx: ctx, cancel: cancel}, nil
 }
 
 func (d *AudioDecoder) Read(dst []float32) (samples int, start int64, err error) {
@@ -153,6 +154,9 @@ func (d *AudioDecoder) Read(dst []float32) (samples int, start int64, err error)
 		(*C.int64_t)(unsafe.Pointer(&start)), (*C.char)(unsafe.Pointer(&errorText[0])),
 		C.size_t(len(errorText)))
 	if ret < 0 {
+		if d.ctx != nil && d.ctx.Err() != nil {
+			return 0, 0, d.ctx.Err()
+		}
 		return 0, 0, cError(errorText, fmt.Sprintf("reading audio failed (%d)", ret))
 	}
 	return int(ret), start, nil
