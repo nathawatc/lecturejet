@@ -65,6 +65,13 @@ trap 'rm -rf "$work_dir"' EXIT
 "$(dirname "$0")/generate_synthetic.sh" "$work_dir"
 input="$work_dir/synthetic-mono-48k.mp4"
 stereo_input="$work_dir/synthetic-stereo-44k.mp4"
+seek_input="$work_dir/synthetic-seek-trailing.mp4"
+
+# Analyze subcommand
+analyze_out=$("$binary" analyze "$seek_input")
+grep -q 'Silence Cut Analysis' <<<"$analyze_out"
+grep -q 'Removed:' <<<"$analyze_out"
+echo "Analyze subcommand integration passed"
 
 # Validate synthetic inputs
 [[ $(probe_stream a:0 sample_rate "$stereo_input") == "44100" ]]
@@ -197,4 +204,26 @@ verify_media "$hdr10_output"
 assert_av_sync "$hdr10_output"
 assert_monotonic_timestamps "$hdr10_output"
 echo "VAAPI scaling integration passed: 10-bit conversion"
+
+# Long-silence seek (>= 3.0s) and trailing silence cut
+seek_output="$work_dir/output-seek-trailing.mp4"
+"$binary" "$seek_input" "$seek_output" --non-interactive --vaapi-device "$device" \
+	--video-codec h264 --mono --threads 2
+verify_media "$seek_output"
+assert_finite_audio "$seek_output"
+assert_av_sync "$seek_output"
+assert_monotonic_timestamps "$seek_output"
+seek_dur=$(probe_stream a:0 duration "$seek_output")
+assert_duration_delta "$seek_dur" 4.45 0.35
+echo "Long-silence seek & trailing silence integration passed: duration=${seek_dur}s"
+
+# RNNoise combined with long-silence seek and trailing silence
+rnnoise_output="$work_dir/output-rnnoise-seek.mp4"
+"$binary" "$seek_input" "$rnnoise_output" --non-interactive --vaapi-device "$device" \
+	--video-codec h264 --rnnoise --rnnoise-strength 100 --threads 2
+verify_media "$rnnoise_output"
+assert_finite_audio "$rnnoise_output"
+assert_av_sync "$rnnoise_output"
+assert_monotonic_timestamps "$rnnoise_output"
+echo "RNNoise + seek integration passed"
 
