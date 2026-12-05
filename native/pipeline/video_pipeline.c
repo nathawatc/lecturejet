@@ -179,6 +179,10 @@ static int lj_video_skip_silence(LJRenderEngine *engine, size_t index, int64_t s
 {
 	LJVideoPipeline *video = &engine->video;
 	LJTimelineView *timeline = &engine->timeline;
+	/* Wait until interleaved audio has reached the cut boundary before seeking or stopping demux. */
+	if (engine->audio.enabled &&
+		engine->audio.decoder->emitted_samples < timeline->entries[index].sample_start)
+		return 0;
 	size_t next_keep;
 	if (!lj_timeline_next_keep(timeline, index, &next_keep)) {
 		av_log(engine->input, AV_LOG_INFO,
