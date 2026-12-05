@@ -28,6 +28,7 @@ typedef struct LJSegment {
 } LJSegment;
 
 typedef void (*LJProgressCallback)(int permille);
+typedef void (*LJLogCallback)(const char *line);
 
 typedef struct LJRenderOptions {
 	const char *video_codec; /* "hevc" or "h264" */
@@ -50,6 +51,7 @@ int lj_probe_file(const char *path, LJProbeInfo *info, char *error, size_t error
 int lj_probe_vaapi(const char *device, const char *codec, int width, int height,
 	char *error, size_t error_size);
 void lj_set_log_level(int verbose);
+void lj_set_log_callback(LJLogCallback callback);
 
 LJAudioDecoder *lj_audio_open(const char *path, int output_channels,
 	LJCancelToken *cancel, int rnnoise_enabled, double rnnoise_strength,

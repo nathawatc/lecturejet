@@ -25,6 +25,8 @@ func Probe(path string) (ProbeInfo, error) {
 
 func SetVerbose(verbose bool) {}
 
+func SetLogHandler(handler func(string)) {}
+
 func ProbeVAAPI(device, codec string, width, height int) error {
 	return errUnsupported
 }

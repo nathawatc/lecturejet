@@ -36,6 +36,10 @@ func Analyze(ctx context.Context, cfg config.Config, status io.Writer) (Result, 
 	phase, totalPhases := getWorkflow(ctx, 1, 2)
 	reporter := NewProgressReporter(status, phase, totalPhases, "Analyzing Audio...")
 	defer reporter.Abort()
+	if reporter != nil {
+		media.SetLogHandler(reporter.Log)
+		defer media.SetLogHandler(nil)
+	}
 	analysisCtx, cancelAnalysis := context.WithCancel(ctx)
 	defer cancelAnalysis()
 	var modelHandle *audio.ModelHandle
@@ -133,6 +137,8 @@ func Render(ctx context.Context, cfg config.Config, result Result, status io.Wri
 	reporter := NewProgressReporter(status, renderPhase, totalPhases, "Rendering Video...")
 	defer reporter.Abort()
 	if reporter != nil {
+		media.SetLogHandler(reporter.Log)
+		defer media.SetLogHandler(nil)
 		cutEnds := make([]timeline.TimeNS, 0, len(result.Timeline.Segments()))
 		for _, seg := range result.Timeline.Segments() {
 			if seg.Action == timeline.Cut {

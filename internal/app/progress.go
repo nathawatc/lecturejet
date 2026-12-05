@@ -288,6 +288,26 @@ func (p *ProgressReporter) render(pct float64, mediaDuration time.Duration) {
 	}
 }
 
+func (p *ProgressReporter) Log(msg string) {
+	if p == nil || msg == "" {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.isTTY && p.drawnLines > 0 {
+		if p.drawnLines == 2 {
+			fmt.Fprint(p.w, "\033[1A\r\033[J")
+		} else {
+			fmt.Fprint(p.w, "\r\033[2K")
+		}
+		p.drawnLines = 0
+	}
+	if !strings.HasSuffix(msg, "\n") {
+		msg += "\n"
+	}
+	fmt.Fprint(p.w, msg)
+}
+
 func (p *ProgressReporter) Finish() {
 	if p == nil {
 		return

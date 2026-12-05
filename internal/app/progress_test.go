@@ -140,3 +140,42 @@ func TestProgressReporterAbortTTY(t *testing.T) {
 		t.Errorf("expected trailing newline on Abort, got %q", output)
 	}
 }
+
+func TestProgressReporterLogTTY(t *testing.T) {
+	var buf bytes.Buffer
+	reporter := newProgressReporterWithTTY(&buf, 2, 2, "Rendering Video...", true)
+	reporter.SetRenderMetrics(10, []timeline.TimeNS{5 * 1_000_000_000}, 30*time.Second)
+
+	reporter.Update(20.0, 6*time.Second)
+	buf.Reset()
+
+	reporter.Log("[mov] Seeking over 3.50s silence\n")
+	logOut := buf.String()
+	if !strings.HasPrefix(logOut, "\033[1A\r\033[J") {
+		t.Errorf("expected 2-line clear before TTY log, got %q", logOut)
+	}
+	if !strings.Contains(logOut, "[mov] Seeking over 3.50s silence\n") {
+		t.Errorf("expected log message in output, got %q", logOut)
+	}
+
+	buf.Reset()
+	reporter.Update(40.0, 12*time.Second)
+	redraw := buf.String()
+	if strings.Contains(redraw, "\033[1A") {
+		t.Errorf("expected fresh redraw without cursor-up after Log, got %q", redraw)
+	}
+}
+
+func TestProgressReporterLogNonTTY(t *testing.T) {
+	var buf bytes.Buffer
+	reporter := newProgressReporterWithTTY(&buf, 2, 2, "Rendering Video...", false)
+
+	reporter.Log("[mov] Seeking over 3.50s silence")
+	output := buf.String()
+	if strings.Contains(output, "\033[") {
+		t.Errorf("expected no ANSI codes in non-TTY log, got %q", output)
+	}
+	if output != "[mov] Seeking over 3.50s silence\n" {
+		t.Errorf("unexpected non-TTY log output: %q", output)
+	}
+}
