@@ -1,6 +1,8 @@
 package ui
 
 import (
+	"errors"
+	"io"
 	"strings"
 	"testing"
 
@@ -108,5 +110,14 @@ func TestInteractiveRNNoiseEnforcesMonoWithoutPrompt(t *testing.T) {
 	}
 	if err := resolved.Validate(); err != nil {
 		t.Fatalf("expected valid config, got error: %v", err)
+	}
+}
+
+func TestInteractiveEOFAbortsWizard(t *testing.T) {
+	cfg := config.Default()
+	_, err := Configure(strings.NewReader(""), &strings.Builder{}, cfg,
+		[]VAAPIChoice{{Codec: config.VideoHEVC, Device: "/dev/dri/renderD128"}})
+	if !errors.Is(err, io.EOF) {
+		t.Fatalf("expected io.EOF on empty input, got: %v", err)
 	}
 }

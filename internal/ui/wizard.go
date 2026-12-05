@@ -109,7 +109,10 @@ func readInt(reader *bufio.Reader, out io.Writer, prompt string, fallback int, b
 func readLine(reader *bufio.Reader, out io.Writer, prompt string) (string, error) {
 	fmt.Fprint(out, prompt)
 	line, err := reader.ReadString('\n')
-	if err != nil && err != io.EOF {
+	if err != nil {
+		if err == io.EOF && line != "" {
+			return line, nil
+		}
 		return "", err
 	}
 	return line, nil
