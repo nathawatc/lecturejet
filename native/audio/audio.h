@@ -29,7 +29,10 @@ struct LJAudioDecoder {
 	int filter_eof_sent;
 	int filter_eof;
 	int64_t filter_input_samples;
+	int64_t filter_output_samples;
 	int64_t filter_target_samples;
+	double rnnoise_strength;
+	char *rnnoise_model;
 
 	LJSampleBuffer pending;
 	char error[LJ_ERROR_SIZE];
@@ -42,7 +45,7 @@ LJAudioDecoder *lj_audio_open_stream(const AVStream *stream, int output_channels
 int lj_audio_send_packet(LJAudioDecoder *decoder, const AVPacket *packet);
 int lj_audio_flush(LJAudioDecoder *decoder);
 /* Drops buffered audio after a demuxer seek; the next frame's PTS restarts the sample cursor. */
-void lj_audio_seek_reset(LJAudioDecoder *decoder);
+int lj_audio_seek_reset(LJAudioDecoder *decoder);
 
 /* resample.c */
 int lj_audio_resampler_open(LJAudioDecoder *decoder);
@@ -53,6 +56,7 @@ int lj_audio_append(LJAudioDecoder *decoder, const float *samples, size_t frames
 
 /* rnnoise.c */
 int lj_rnnoise_open(LJAudioDecoder *decoder, const char *model, double strength);
+int lj_rnnoise_reset(LJAudioDecoder *decoder);
 int lj_rnnoise_process(LJAudioDecoder *decoder, const float *samples, int frames);
 int lj_rnnoise_finish(LJAudioDecoder *decoder);
 

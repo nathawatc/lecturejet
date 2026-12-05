@@ -211,7 +211,9 @@ static int lj_video_skip_silence(LJRenderEngine *engine, size_t index, int64_t s
 	video->fallback_ns = target_ns;
 	timeline->cursor = next_keep;
 	if (engine->audio.enabled) {
-		lj_audio_seek_reset(engine->audio.decoder);
+		ret = lj_audio_seek_reset(engine->audio.decoder);
+		if (ret < 0)
+			return ret;
 		engine->audio.pre_roll_sample = timeline->entries[next_keep].sample_start;
 	}
 	return 1;

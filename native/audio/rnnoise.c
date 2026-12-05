@@ -107,8 +107,7 @@ static int lj_rnnoise_drain(LJAudioDecoder *decoder)
 		}
 		int valid = filtered->nb_samples;
 		if (decoder->filter_target_samples > 0) {
-			int64_t remaining = decoder->filter_target_samples - decoder->emitted_samples -
-				(int64_t)decoder->pending.frames;
+			int64_t remaining = decoder->filter_target_samples - decoder->filter_output_samples;
 			valid = remaining <= 0 ? 0 : remaining < valid ? (int)remaining : valid;
 		}
 		ret = lj_audio_append(decoder, (const float *)filtered->data[0], (size_t)valid, 1);
@@ -117,9 +116,25 @@ static int lj_rnnoise_drain(LJAudioDecoder *decoder)
 			lj_fferror(decoder->error, sizeof(decoder->error), "buffering RNNoise output", ret);
 			break;
 		}
+		decoder->filter_output_samples += valid;
 	}
 	av_frame_free(&filtered);
 	return ret;
+}
+
+int lj_rnnoise_reset(LJAudioDecoder *decoder)
+{
+	if (!decoder->filter_graph)
+		return 0;
+	avfilter_graph_free(&decoder->filter_graph);
+	decoder->filter_source = NULL;
+	decoder->filter_sink = NULL;
+	decoder->filter_eof_sent = 0;
+	decoder->filter_eof = 0;
+	decoder->filter_input_samples = 0;
+	decoder->filter_output_samples = 0;
+	decoder->filter_target_samples = 0;
+	return lj_rnnoise_open(decoder, decoder->rnnoise_model, decoder->rnnoise_strength);
 }
 
 int lj_rnnoise_process(LJAudioDecoder *decoder, const float *samples, int frames)

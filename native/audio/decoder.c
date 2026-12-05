@@ -108,7 +108,11 @@ static int lj_audio_init_codec(LJAudioDecoder *decoder, const AVStream *stream,
 	if (!decoder->packet || !decoder->frame)
 		return AVERROR(ENOMEM);
 	if (rnnoise_enabled) {
-		ret = lj_rnnoise_open(decoder, rnnoise_model, rnnoise_strength);
+		decoder->rnnoise_model = strdup(rnnoise_model);
+		if (!decoder->rnnoise_model)
+			return AVERROR(ENOMEM);
+		decoder->rnnoise_strength = rnnoise_strength;
+		ret = lj_rnnoise_open(decoder, decoder->rnnoise_model, decoder->rnnoise_strength);
 		if (ret < 0)
 			return ret;
 	}
@@ -205,14 +209,20 @@ int lj_audio_flush(LJAudioDecoder *decoder)
 	return ret < 0 ? ret : lj_audio_finish(decoder);
 }
 
-void lj_audio_seek_reset(LJAudioDecoder *decoder)
+int lj_audio_seek_reset(LJAudioDecoder *decoder)
 {
 	avcodec_flush_buffers(decoder->codec);
 	swr_close(decoder->resampler);
-	swr_init(decoder->resampler);
+	int ret = swr_init(decoder->resampler);
+	if (ret < 0)
+		return ret;
+	ret = lj_rnnoise_reset(decoder);
+	if (ret < 0)
+		return ret;
 	decoder->pending.frames = 0;
 	decoder->swr_flushed = 0;
 	decoder->emitted_samples = -1;
+	return 0;
 }
 
 int lj_audio_read(LJAudioDecoder *decoder, float *output, int max_samples,
@@ -256,6 +266,7 @@ void lj_audio_close(LJAudioDecoder **decoder_ptr)
 		return;
 	LJAudioDecoder *decoder = *decoder_ptr;
 	avfilter_graph_free(&decoder->filter_graph);
+	free(decoder->rnnoise_model);
 	swr_free(&decoder->resampler);
 	av_frame_free(&decoder->frame);
 	av_packet_free(&decoder->packet);
