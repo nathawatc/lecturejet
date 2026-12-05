@@ -5,11 +5,11 @@ Linux CLI tool for removing silence from recorded lectures while preserving natu
 ## Key Features
 
 - **Speech-First Trimming**: Prioritizes natural speech cadence over aggressive cutting.
-- **Hardware-Accelerated Encoding**: Fast H.264 and HEVC encoding via Linux VAAPI, featuring hardware-accelerated.
+- **Hardware-Accelerated Encoding**: Fast H.264 and HEVC encoding via Linux VAAPI with GPU scaling.
 - **Vectorized Audio Analysis**: High-throughput audio window analysis accelerated with AVX2 and FMA3.
 - **Embedded Neural Denoising**: Built-in RNNoise (`arnndn`) suppression with embedded neural weights.
 - **Fast Gap Seeking**: Bypasses full linear video decoding by seeking over silent gaps.
-- **Interactive Wizard & Terminal Dashboard**: Displaying real-time EMA ETA progress, cut counters.
+- **Interactive Wizard & Terminal Dashboard**: Real-time EMA ETA progress, cut counters, and GPU setup.
 - **Atomic Publication**: Commits via atomic rename, preventing damaged files on cancel or crash.
 
 ## Installation
@@ -75,7 +75,7 @@ Specify an explicit output file:
 In-place atomic replacement with `--force` (overwrites input file directly):
 
 ```bash
-./build/lecturejet --force lecture.mp4
+./build/lecturejet lecture.mp4 --force
 ```
 
 ### Silence Analysis Only
@@ -91,7 +91,7 @@ Scan an input video, compute window metrics, and report detected cuts without en
 Bypass the interactive GPU and audio wizard by specifying `--non-interactive`:
 
 ```bash
-./build/lecturejet --non-interactive --video-codec hevc lecture.mp4
+./build/lecturejet lecture.mp4 --non-interactive --video-codec hevc
 ```
 
 ## CLI Reference
@@ -105,7 +105,7 @@ Bypass the interactive GPU and audio wizard by specifying `--non-interactive`:
 | `--vaapi-device`     | auto    | VAAPI render node path (e.g., `/dev/dri/renderD128`)            |
 | `--rnnoise`          | `false` | Enable RNNoise neural background noise suppression              |
 | `--rnnoise-strength` | `100`   | RNNoise suppression strength (`0` to `100`)                     |
-| `--mono`             | `false` | Downmix audio to mono (automatically enabled with `--rnnoise`)  |
+| `--mono`             | `true`  | Downmix audio to mono (default; required with `--rnnoise`)      |
 | `--stereo`           | `false` | Force stereo output channel retention                           |
 | `--threshold`        | `-38`   | Silence detection threshold in dBFS                             |
 | `--min-silence`      | `450`   | Minimum silence duration in milliseconds before cutting         |
@@ -124,7 +124,6 @@ Bypass the interactive GPU and audio wizard by specifying `--non-interactive`:
 | `--margin`           | `150`   | Speech safety margin in milliseconds              |
 | `--rnnoise`          | `false` | Evaluate silence detection after applying RNNoise |
 | `--rnnoise-strength` | `100`   | RNNoise suppression strength (`0` to `100`)       |
-| `--threads`          | `auto`  | Decoder thread count or auto                      |
 | `-v`, `--verbose`    | `false` | Enable detailed logging                           |
 
 ## Verification & Testing

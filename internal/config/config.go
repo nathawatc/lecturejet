@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"math"
 	"path/filepath"
-	"runtime"
 	"strings"
 )
 
@@ -56,7 +55,7 @@ type Config struct {
 func Default() Config {
 	return Config{
 		Force:        false,
-		Threads:      runtime.NumCPU(),
+		Threads:      0,
 		VideoCodec:   VideoHEVC,
 		HEVCCodecTag: HEVCCodecTagHEV1,
 		Audio:        AudioConfig{Mono: true},

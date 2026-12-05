@@ -376,7 +376,6 @@ func TestAnalyzeHelp(t *testing.T) {
 				t.Fatalf("expected analyze invocation in stdout, got:\n%s", out)
 			}
 			for _, expectedFlag := range []string{
-				"-threads",
 				"-rnnoise",
 				"-rnnoise-strength",
 				"-threshold",
@@ -389,6 +388,7 @@ func TestAnalyzeHelp(t *testing.T) {
 			}
 			for _, forbiddenFlag := range []string{
 				"-force",
+				"-threads",
 				"-video-codec",
 				"-hevc-tag",
 				"-vaapi-device",
