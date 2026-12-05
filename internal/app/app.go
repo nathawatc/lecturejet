@@ -35,13 +35,7 @@ func Analyze(ctx context.Context, cfg config.Config, status io.Writer) (Result, 
 	}
 	phase, totalPhases := getWorkflow(ctx, 1, 2)
 	reporter := NewProgressReporter(status, phase, totalPhases, "Analyzing Audio...")
-	if reporter != nil {
-		defer func() {
-			if err != nil {
-				reporter.Abort()
-			}
-		}()
-	}
+	defer reporter.Abort()
 	analysisCtx, cancelAnalysis := context.WithCancel(ctx)
 	defer cancelAnalysis()
 	var modelHandle *audio.ModelHandle
@@ -121,7 +115,7 @@ func Analyze(ctx context.Context, cfg config.Config, status io.Writer) (Result, 
 		VAAPIDevice: cfg.VAAPIDevice}, nil
 }
 
-func Render(ctx context.Context, cfg config.Config, result Result, status io.Writer) (err error) {
+func Render(ctx context.Context, cfg config.Config, result Result, status io.Writer) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -137,6 +131,7 @@ func Render(ctx context.Context, cfg config.Config, result Result, status io.Wri
 		renderPhase = 1
 	}
 	reporter := NewProgressReporter(status, renderPhase, totalPhases, "Rendering Video...")
+	defer reporter.Abort()
 	if reporter != nil {
 		cutEnds := make([]timeline.TimeNS, 0, len(result.Timeline.Segments()))
 		for _, seg := range result.Timeline.Segments() {
@@ -145,11 +140,6 @@ func Render(ctx context.Context, cfg config.Config, result Result, status io.Wri
 			}
 		}
 		reporter.SetRenderMetrics(result.Cuts, cutEnds, time.Duration(result.Duration))
-		defer func() {
-			if err != nil {
-				reporter.Abort()
-			}
-		}()
 	}
 	directory := filepath.Dir(cfg.Output)
 	base := filepath.Base(cfg.Output)
