@@ -1,39 +1,5 @@
 #include "textflag.h"
 
-// func hasAVX2() bool
-TEXT ·hasAVX2(SB), NOSPLIT, $0-1
-	MOVL $0, AX
-	CPUID
-	CMPL AX, $7
-	JL no_avx2
-	MOVL $7, AX
-	MOVL $0, CX
-	CPUID
-	BTQ $5, BX
-	JNC no_avx2
-	MOVB $1, ret+0(FP)
-	RET
-no_avx2:
-	MOVB $0, ret+0(FP)
-	RET
-
-// func hasFMA() bool
-TEXT ·hasFMA(SB), NOSPLIT, $0-1
-	MOVL $0, AX
-	CPUID
-	CMPL AX, $1
-	JL no_fma
-	MOVL $1, AX
-	MOVL $0, CX
-	CPUID
-	BTQ $12, CX
-	JNC no_fma
-	MOVB $1, ret+0(FP)
-	RET
-no_fma:
-	MOVB $0, ret+0(FP)
-	RET
-
 // func sumSquaresAVX2(samples []float32) float64
 TEXT ·sumSquaresAVX2(SB), NOSPLIT, $0-32
 	MOVQ samples_base+0(FP), SI

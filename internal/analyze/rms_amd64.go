@@ -2,13 +2,13 @@
 
 package analyze
 
-func hasAVX2() bool
-func hasFMA() bool
+import "golang.org/x/sys/cpu"
+
 func sumSquaresAVX2(samples []float32) float64
 
 var (
-	cpuHasAVX2 = hasAVX2()
-	cpuHasFMA  = hasFMA()
+	cpuHasAVX2 = cpu.X86.HasAVX2
+	cpuHasFMA  = cpu.X86.HasFMA
 )
 
 func sumSquares(samples []float32) float64 {
