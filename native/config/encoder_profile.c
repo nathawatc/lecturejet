@@ -17,7 +17,6 @@ static const LJVideoConfig lj_video_defaults = {
 	.refs = 1,
 	.max_b_frames = 0,
 	.async_depth = 4,
-	.disable_sei = 0,
 	.hw_pool_size = 16,
 };
 
@@ -110,10 +109,7 @@ static int lj_video_apply(AVCodecContext *context, const LJVideoConfig *config,
 		lj_fferror(error, error_size, "setting VAAPI rate control mode", ret);
 		return ret;
 	}
-	ret = lj_set_opt_int(context, "async_depth", config->async_depth, error, error_size);
-	if (ret >= 0 && config->disable_sei)
-		ret = lj_set_opt_int(context, "sei", 0, error, error_size);
-	return ret;
+	return lj_set_opt_int(context, "async_depth", config->async_depth, error, error_size);
 }
 
 int lj_video_encoder_open(const LJVideoConfig *config, AVBufferRef *device_ref,

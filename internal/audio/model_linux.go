@@ -11,7 +11,6 @@ import (
 
 // ModelHandle holds an open anonymous in-memory file descriptor for std.rnnn.
 type ModelHandle struct {
-	fd   int
 	file *os.File
 	path string
 }
@@ -28,7 +27,6 @@ func OpenEmbeddedModel() (*ModelHandle, error) {
 		return nil, fmt.Errorf("writing embedded RNNoise model to memfd: %w", err)
 	}
 	return &ModelHandle{
-		fd:   fd,
 		file: file,
 		path: fmt.Sprintf("/proc/self/fd/%d", fd),
 	}, nil
@@ -49,7 +47,6 @@ func (m *ModelHandle) Close() error {
 	}
 	err := m.file.Close()
 	m.file = nil
-	m.fd = -1
 	m.path = ""
 	return err
 }

@@ -93,8 +93,8 @@ func FromCuts(sourceEnd TimeNS, cuts []Segment) (Timeline, error) {
 		if cut.Action != Cut {
 			return Timeline{}, fmt.Errorf("cut %d action is not Cut", i)
 		}
-		start := maxTime(0, minTime(sourceEnd, cut.Start))
-		end := maxTime(0, minTime(sourceEnd, cut.End))
+		start := max(0, min(sourceEnd, cut.Start))
+		end := max(0, min(sourceEnd, cut.End))
 		if end <= start {
 			continue
 		}
@@ -133,8 +133,6 @@ func FromCuts(sourceEnd TimeNS, cuts []Segment) (Timeline, error) {
 	}
 	return New(sourceEnd, segments)
 }
-
-func (t Timeline) SourceDuration() TimeNS { return t.end }
 
 func (t Timeline) OutputDuration() TimeNS {
 	if len(t.keptEnds) == 0 {
@@ -216,18 +214,4 @@ func TimeForSamples(samples int64, sampleRate int) TimeNS {
 		return math.MaxInt64
 	}
 	return TimeNS(samples * 1_000_000_000 / int64(sampleRate))
-}
-
-func maxTime(a, b TimeNS) TimeNS {
-	if a > b {
-		return a
-	}
-	return b
-}
-
-func minTime(a, b TimeNS) TimeNS {
-	if a < b {
-		return a
-	}
-	return b
 }

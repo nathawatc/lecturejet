@@ -100,23 +100,6 @@ func (p *ProgressReporter) SetRenderMetrics(totalCuts int, cutEnds []timeline.Ti
 	p.totalDuration = totalDuration
 }
 
-func (p *ProgressReporter) SetStage(phase int, stageName string) {
-	if p == nil {
-		return
-	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.phase = phase
-	p.stageName = stageName
-	p.startTime = time.Now()
-	p.lastPct = 0
-	p.lastMediaDur = 0
-	p.smoothedSpeed = 0
-	p.headerPrinted = false
-	p.drawnLines = 0
-	p.render(0, 0)
-}
-
 func (p *ProgressReporter) Update(pct float64, mediaDuration time.Duration) {
 	if p == nil {
 		return
