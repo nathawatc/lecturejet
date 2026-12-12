@@ -705,9 +705,11 @@ fn render(
         cuts: cut_ends.len(),
         all_silent: analysis.result.all_silent(),
     };
+    let export_route = describe_export_route(&profile);
     if options.format == OutputFormat::Text {
         progress.clear_line();
         print_analysis_summary(&summary);
+        eprintln!("lecturejet: export route: {export_route}");
     }
     let prepared = PreparedRender::from_analysis(analysis, profile)
         .map_err(|e| format!("render preparation failed: {e:?}"))?;
@@ -772,61 +774,117 @@ fn render(
     }
     Ok(exit_code)
 }
-fn ask(prompt: &str, default: Option<&str>) -> Result<String, String> {
-    lecturejet_ui::prompt_line(prompt, default).map_err(|error| error.to_string())
+fn select(prompt: &str, options: &[&str], default: usize) -> Result<usize, CliError> {
+    lecturejet_ui::select_option(prompt, options, default).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::Interrupted {
+            CliError::cancelled("cancelled")
+        } else {
+            CliError::workflow(error.to_string())
+        }
+    })
 }
 
-fn ask_confirm(prompt: &str, default: bool) -> Result<bool, String> {
-    lecturejet_ui::confirm(prompt, default).map_err(|error| error.to_string())
+fn describe_export_route(profile: &RenderProfile) -> String {
+    let va_node = profile
+        .vaapi_device
+        .as_ref()
+        .map(|path| path.display().to_string())
+        .or_else(|| {
+            discover_vaapi_devices()
+                .into_iter()
+                .next()
+                .map(|path| path.display().to_string())
+        })
+        .unwrap_or_else(|| "default VA node".to_owned());
+    let (container, codec, hardware) = match profile.output {
+        SoftwareOutput::VaHevcAac => ("mp4", "hevc", format!("VAAPI ({va_node})")),
+        SoftwareOutput::VaMkvHevcAac => ("mkv", "hevc", format!("VAAPI ({va_node})")),
+        SoftwareOutput::VaH264Aac => ("mp4", "h264", format!("VAAPI ({va_node})")),
+        SoftwareOutput::VaMkvH264Aac => ("mkv", "h264", format!("VAAPI ({va_node})")),
+        SoftwareOutput::Mp4H264Aac => ("mp4", "h264", "software".to_owned()),
+        SoftwareOutput::MkvH264Aac => ("mkv", "h264", "software".to_owned()),
+        SoftwareOutput::WebmVp8Opus => ("webm", "vp8", "software".to_owned()),
+    };
+    let rnnoise = if profile.audio == AudioMode::DenoisedMono {
+        "RNNoise on"
+    } else {
+        "RNNoise off"
+    };
+    format!("{container} • {codec} • {hardware} • {rnnoise}")
 }
 
-fn wizard(options: &mut ResolvedRender) -> Result<(), String> {
-    eprintln!("lecturejet interactive wizard (Enter keeps the shown default)");
-    let container = ask(
-        "Container (mp4/mkv/webm)",
-        Some(match options.container {
-            lecturejet_cli::Container::Mp4 => "mp4",
-            lecturejet_cli::Container::Mkv => "mkv",
-            lecturejet_cli::Container::Webm => "webm",
-        }),
-    )?;
-    options.container = match container.to_ascii_lowercase().as_str() {
-        "mp4" => lecturejet_cli::Container::Mp4,
-        "mkv" => lecturejet_cli::Container::Mkv,
-        "webm" => lecturejet_cli::Container::Webm,
-        _ => return Err("wizard: container must be mp4, mkv, or webm".into()),
+fn wizard(options: &mut ResolvedRender) -> Result<(), CliError> {
+    let va_nodes = discover_vaapi_devices();
+    let va_summary = options
+        .vaapi_device
+        .as_ref()
+        .map(|p| p.display().to_string())
+        .or_else(|| va_nodes.first().map(|p| p.display().to_string()));
+
+    let container_default = match options.container {
+        lecturejet_cli::Container::Mp4 => 0,
+        lecturejet_cli::Container::Mkv => 1,
+        lecturejet_cli::Container::Webm => 2,
     };
-    let codec = ask(
-        "Video codec (auto/h264/hevc/vp9)",
-        Some(match options.video_codec {
-            lecturejet_cli::VideoCodec::Auto => "auto",
-            lecturejet_cli::VideoCodec::H264 => "h264",
-            lecturejet_cli::VideoCodec::Hevc => "hevc",
-            lecturejet_cli::VideoCodec::Vp9 => "vp9",
-        }),
-    )?;
-    options.video_codec = match codec.to_ascii_lowercase().as_str() {
-        "auto" => lecturejet_cli::VideoCodec::Auto,
-        "h264" => lecturejet_cli::VideoCodec::H264,
-        "hevc" => lecturejet_cli::VideoCodec::Hevc,
-        "vp9" => lecturejet_cli::VideoCodec::Vp9,
-        _ => return Err("wizard: codec must be auto, h264, hevc, or vp9".into()),
+    options.container = match select("Container", &["mp4", "mkv", "webm"], container_default)? {
+        0 => lecturejet_cli::Container::Mp4,
+        1 => lecturejet_cli::Container::Mkv,
+        _ => lecturejet_cli::Container::Webm,
     };
-    let hardware = ask(
-        "Hardware (prefer/require/off)",
-        Some(match options.hardware {
-            lecturejet_cli::HardwarePolicy::Prefer => "prefer",
-            lecturejet_cli::HardwarePolicy::Require => "require",
-            lecturejet_cli::HardwarePolicy::Off => "off",
-        }),
-    )?;
-    options.hardware = match hardware.to_ascii_lowercase().as_str() {
-        "prefer" => lecturejet_cli::HardwarePolicy::Prefer,
-        "require" => lecturejet_cli::HardwarePolicy::Require,
-        "off" => lecturejet_cli::HardwarePolicy::Off,
-        _ => return Err("wizard: hardware must be prefer, require, or off".into()),
+
+    if options.container == lecturejet_cli::Container::Webm {
+        let codec_default = match options.video_codec {
+            lecturejet_cli::VideoCodec::Vp9 => 1,
+            _ => 0,
+        };
+        options.video_codec = match select("Video codec", &["auto (vp8)", "vp9"], codec_default)? {
+            1 => lecturejet_cli::VideoCodec::Vp9,
+            _ => lecturejet_cli::VideoCodec::Auto,
+        };
+    } else {
+        let codec_default = match options.video_codec {
+            lecturejet_cli::VideoCodec::Auto => 0,
+            lecturejet_cli::VideoCodec::Hevc => 1,
+            lecturejet_cli::VideoCodec::H264 => 2,
+            lecturejet_cli::VideoCodec::Vp9 => 0,
+        };
+        options.video_codec = match select(
+            "Video codec",
+            &["auto (prefer hevc, then h264)", "hevc", "h264"],
+            codec_default,
+        )? {
+            1 => lecturejet_cli::VideoCodec::Hevc,
+            2 => lecturejet_cli::VideoCodec::H264,
+            _ => lecturejet_cli::VideoCodec::Auto,
+        };
+    }
+
+    let prefer_label = match &va_summary {
+        Some(node) => format!("prefer (VAAPI: {node})"),
+        None => "prefer (software fallback)".to_owned(),
     };
-    options.analysis.rnnoise = ask_confirm("Enable RNNoise denoising?", options.analysis.rnnoise)?;
+    let require_label = match &va_summary {
+        Some(node) => format!("require (VAAPI: {node})"),
+        None => "require (no VAAPI device detected)".to_owned(),
+    };
+    let hw_default = match options.hardware {
+        lecturejet_cli::HardwarePolicy::Prefer => 0,
+        lecturejet_cli::HardwarePolicy::Require => 1,
+        lecturejet_cli::HardwarePolicy::Off => 2,
+    };
+    let hw_labels = [
+        prefer_label.as_str(),
+        require_label.as_str(),
+        "off (software)",
+    ];
+    options.hardware = match select("Hardware", &hw_labels, hw_default)? {
+        0 => lecturejet_cli::HardwarePolicy::Prefer,
+        1 => lecturejet_cli::HardwarePolicy::Require,
+        _ => lecturejet_cli::HardwarePolicy::Off,
+    };
+
+    let rnnoise_default = usize::from(options.analysis.rnnoise);
+    options.analysis.rnnoise = select("RNNoise denoising", &["Off", "On"], rnnoise_default)? == 1;
 
     Ok(())
 }
