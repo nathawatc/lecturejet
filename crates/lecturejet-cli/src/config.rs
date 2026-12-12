@@ -99,13 +99,18 @@ fn analysis(raw: &AnalysisOptions, config: Option<&ConfigFile>) -> ResolvedAnaly
     }
 }
 
-pub fn resolve_common(raw: CommonOptions, config: Option<&ConfigFile>) -> ResolvedCommon {
-    ResolvedCommon {
-        analysis: analysis(&raw.analysis, config),
+pub fn resolve_common(
+    raw: CommonOptions,
+    config: Option<&ConfigFile>,
+) -> Result<ResolvedCommon, String> {
+    let analysis = analysis(&raw.analysis, config);
+    validate_analysis(&analysis)?;
+    Ok(ResolvedCommon {
+        analysis,
         format: raw.output.format,
         progress: raw.output.progress,
         verbose: raw.output.verbose,
-    }
+    })
 }
 
 pub fn resolve_render(
@@ -233,6 +238,16 @@ pub fn validate_profile(profile: &ResolvedProfile) -> Result<(), String> {
     Ok(())
 }
 
+fn validate_analysis(analysis: &ResolvedAnalysis) -> Result<(), String> {
+    if !analysis.threshold.is_finite() || !(-120.0..=0.0).contains(&analysis.threshold) {
+        return Err("threshold must be in [-120, 0]".into());
+    }
+    if !(10..=3_600_000).contains(&analysis.min_silence) || analysis.margin > 3_600_000 {
+        return Err("analysis durations are outside the supported range".into());
+    }
+    Ok(())
+}
+
 pub fn validate_options(options: &ResolvedRender) -> Result<(), String> {
     if options.format == OutputFormat::Json && options.interactive {
         return Err("--interactive cannot be combined with --format json".into());
@@ -248,16 +263,5 @@ pub fn validate_options(options: &ResolvedRender) -> Result<(), String> {
         hardware: options.hardware,
         vaapi_device: options.vaapi_device.clone(),
     })?;
-
-    if !(-120.0..=0.0).contains(&options.analysis.threshold)
-        || !options.analysis.threshold.is_finite()
-    {
-        return Err("threshold must be in [-120, 0]".into());
-    }
-    if !(10..=3_600_000).contains(&options.analysis.min_silence)
-        || !(10..=3_600_000).contains(&options.analysis.margin.max(10))
-    {
-        return Err("analysis durations are outside the supported range".into());
-    }
-    Ok(())
+    validate_analysis(&options.analysis)
 }

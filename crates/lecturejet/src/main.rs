@@ -356,7 +356,7 @@ fn analyze(input: &Path, options: lecturejet_cli::CommonOptions) -> Result<(), C
                 .and_then(|text| lecturejet_cli::parse_config(&text))
         })
         .transpose()?;
-    let options = lecturejet_cli::resolve_common(options, config.as_ref());
+    let options = lecturejet_cli::resolve_common(options, config.as_ref())?;
     let mut progress = Progress::new(ui_progress_mode(options.progress, options.format));
     progress.phase("discovery");
     let cancel = cancel_token();
@@ -384,7 +384,11 @@ fn analyze(input: &Path, options: lecturejet_cli::CommonOptions) -> Result<(), C
             observed_samples: observed.len(),
             kept_samples: output.plan.kept_samples(),
             removed_samples: observed.len().saturating_sub(output.plan.kept_samples()),
-            cuts: output.result.silences().len(),
+            cuts: if output.result.all_silent() {
+                0
+            } else {
+                output.result.silences().len()
+            },
             all_silent: output.result.all_silent(),
         },
         diagnostics: Vec::new(),

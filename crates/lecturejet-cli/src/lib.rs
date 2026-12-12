@@ -150,4 +150,28 @@ mod tests {
                 .is_ok()
         );
     }
+
+    #[test]
+    fn resolve_common_validates_config_analysis_bounds() {
+        let raw = CommonOptions {
+            analysis: AnalysisOptions {
+                threshold: None,
+                min_silence: None,
+                margin: None,
+                rnnoise: None,
+            },
+            output: OutputOptions {
+                format: OutputFormat::Text,
+                progress: ProgressMode::Off,
+                verbose: false,
+            },
+            config: None,
+        };
+        let bad_min = parse_config("version = 1\n[analysis]\nmin_silence_ms = 0\n").unwrap();
+        assert!(resolve_common(raw.clone(), Some(&bad_min)).is_err());
+        let bad_margin = parse_config("version = 1\n[analysis]\nmargin_ms = 4000000\n").unwrap();
+        assert!(resolve_common(raw.clone(), Some(&bad_margin)).is_err());
+        let bad_thresh = parse_config("version = 1\n[analysis]\nthreshold_dbfs = 5.0\n").unwrap();
+        assert!(resolve_common(raw, Some(&bad_thresh)).is_err());
+    }
 }
