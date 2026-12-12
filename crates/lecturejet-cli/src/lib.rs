@@ -121,4 +121,16 @@ mod tests {
                 .is_err()
         );
     }
+
+    #[test]
+    fn hevc_with_hardware_off_is_rejected() {
+        let profile = ResolvedProfile {
+            audio: AudioChoice::Mono,
+            container: Container::Mp4,
+            video_codec: VideoCodec::Hevc,
+            hardware: HardwarePolicy::Off,
+            vaapi_device: None,
+        };
+        assert!(validate_profile(&profile).is_err());
+    }
 }

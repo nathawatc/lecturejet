@@ -18,6 +18,7 @@ use seek::SeekPlanner;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SoftwareOutput {
     WebmVp8Opus,
+    WebmVp9Opus,
     Mp4H264Aac,
     MkvH264Aac,
     /// Modern GStreamer VA H.264 encoder into MP4. Memory provenance is reported as unknown
@@ -41,7 +42,7 @@ impl SoftwareOutput {
 
     pub(crate) const fn mux_factory(self) -> &'static str {
         match self {
-            Self::WebmVp8Opus => "webmmux",
+            Self::WebmVp8Opus | Self::WebmVp9Opus => "webmmux",
             Self::MkvH264Aac | Self::VaMkvH264Aac | Self::VaMkvHevcAac => "matroskamux",
             Self::Mp4H264Aac | Self::VaH264Aac | Self::VaHevcAac => "mp4mux",
         }
@@ -88,6 +89,7 @@ impl Runtime {
         }
         let required: &[&str] = match profile.output {
             SoftwareOutput::WebmVp8Opus => &["vp8enc", "opusenc", "webmmux"],
+            SoftwareOutput::WebmVp9Opus => &["vp9enc", "opusenc", "webmmux"],
             SoftwareOutput::Mp4H264Aac | SoftwareOutput::MkvH264Aac => {
                 &["openh264enc", "h264parse", "faac", "aacparse"]
             }
@@ -416,6 +418,13 @@ fn build_output(
             make_element("opusenc")?,
             None,
             make_element("vp8enc")?,
+            None,
+            make_element(output.mux_factory())?,
+        ),
+        SoftwareOutput::WebmVp9Opus => (
+            make_element("opusenc")?,
+            None,
+            make_element("vp9enc")?,
             None,
             make_element(output.mux_factory())?,
         ),
@@ -897,6 +906,7 @@ mod tests {
     #[test]
     fn mux_factory_matches_container_for_va_and_software_outputs() {
         assert_eq!(SoftwareOutput::WebmVp8Opus.mux_factory(), "webmmux");
+        assert_eq!(SoftwareOutput::WebmVp9Opus.mux_factory(), "webmmux");
         assert_eq!(SoftwareOutput::Mp4H264Aac.mux_factory(), "mp4mux");
         assert_eq!(SoftwareOutput::MkvH264Aac.mux_factory(), "matroskamux");
         assert_eq!(SoftwareOutput::VaH264Aac.mux_factory(), "mp4mux");

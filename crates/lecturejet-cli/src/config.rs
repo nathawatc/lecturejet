@@ -214,6 +214,12 @@ pub fn validate_profile(profile: &ResolvedProfile) -> Result<(), String> {
     if profile.container != Container::Webm && profile.video_codec == VideoCodec::Vp9 {
         return Err("VP9 output requires --container webm".into());
     }
+    if profile.video_codec == VideoCodec::Hevc && profile.hardware == HardwarePolicy::Off {
+        return Err(
+            "HEVC output requires VAAPI hardware; omit --hardware off or use --video-codec h264"
+                .into(),
+        );
+    }
     Ok(())
 }
 

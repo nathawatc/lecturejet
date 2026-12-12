@@ -616,81 +616,7 @@ fn render(
     if analysis.discovery.video_stream_count() == 0 {
         return Err("input has no video stream".into());
     }
-    let output = match options.container {
-        lecturejet_cli::Container::Webm => SoftwareOutput::WebmVp8Opus,
-        lecturejet_cli::Container::Mkv => SoftwareOutput::MkvH264Aac,
-        lecturejet_cli::Container::Mp4 => SoftwareOutput::Mp4H264Aac,
-    };
-    let va_candidates: &[SoftwareOutput] = match (options.container, options.video_codec) {
-        (lecturejet_cli::Container::Mp4, lecturejet_cli::VideoCodec::Hevc) => {
-            &[SoftwareOutput::VaHevcAac]
-        }
-        (lecturejet_cli::Container::Mkv, lecturejet_cli::VideoCodec::Hevc) => {
-            &[SoftwareOutput::VaMkvHevcAac]
-        }
-        (lecturejet_cli::Container::Mp4, lecturejet_cli::VideoCodec::Auto) => {
-            &[SoftwareOutput::VaHevcAac, SoftwareOutput::VaH264Aac]
-        }
-        (lecturejet_cli::Container::Mkv, lecturejet_cli::VideoCodec::Auto) => {
-            &[SoftwareOutput::VaMkvHevcAac, SoftwareOutput::VaMkvH264Aac]
-        }
-        (lecturejet_cli::Container::Mp4, lecturejet_cli::VideoCodec::H264) => {
-            &[SoftwareOutput::VaH264Aac]
-        }
-        (lecturejet_cli::Container::Mkv, lecturejet_cli::VideoCodec::H264) => {
-            &[SoftwareOutput::VaMkvH264Aac]
-        }
-        _ => &[],
-    };
-    let requested_va = options.hardware == lecturejet_cli::HardwarePolicy::Require
-        || options.vaapi_device.is_some();
-    let software_profile = RenderProfile {
-        output,
-        audio,
-        vaapi_device: None,
-    };
-    let profile = if options.hardware == lecturejet_cli::HardwarePolicy::Off {
-        software_profile
-    } else if !va_candidates.is_empty() {
-        let runtime = Runtime::initialize().map_err(|e| format!("media init failed: {e}"))?;
-        let mut selected = None;
-        let mut last_error = None;
-        for &candidate_output in va_candidates {
-            let candidate = RenderProfile {
-                output: candidate_output,
-                audio,
-                vaapi_device: options.vaapi_device.clone(),
-            };
-            match runtime.qualify_software(&analysis.discovery, candidate) {
-                Ok(profile) => {
-                    selected = Some(profile);
-                    break;
-                }
-                Err(error) => last_error = Some(error),
-            }
-        }
-        match selected {
-            Some(profile) => profile,
-            None => {
-                let error = last_error.expect("at least one VA candidate was checked");
-                if !requested_va
-                    && options.hardware == lecturejet_cli::HardwarePolicy::Prefer
-                    && options.video_codec != lecturejet_cli::VideoCodec::Hevc
-                {
-                    eprintln!(
-                        "lecturejet: VA route unavailable ({error}); using software fallback"
-                    );
-                    software_profile
-                } else {
-                    return Err(format!("VAAPI qualification failed: {error}").into());
-                }
-            }
-        }
-    } else if requested_va {
-        return Err("VAAPI is not available for the selected container/codec".into());
-    } else {
-        software_profile
-    };
+    let profile = select_render_profile(&options, audio, &analysis)?;
     let source_end = analysis.plan.source_end().as_u64();
     let observed_samples = analysis
         .result
@@ -792,12 +718,120 @@ fn select(prompt: &str, options: &[&str], default: usize) -> Result<usize, CliEr
     })
 }
 
+fn software_output_for(
+    container: lecturejet_cli::Container,
+    video_codec: lecturejet_cli::VideoCodec,
+) -> Result<SoftwareOutput, CliError> {
+    match (container, video_codec) {
+        (lecturejet_cli::Container::Webm, lecturejet_cli::VideoCodec::Vp9) => {
+            Ok(SoftwareOutput::WebmVp9Opus)
+        }
+        (lecturejet_cli::Container::Webm, lecturejet_cli::VideoCodec::Auto) => {
+            Ok(SoftwareOutput::WebmVp8Opus)
+        }
+        (
+            lecturejet_cli::Container::Mkv,
+            lecturejet_cli::VideoCodec::Auto | lecturejet_cli::VideoCodec::H264,
+        ) => Ok(SoftwareOutput::MkvH264Aac),
+        (
+            lecturejet_cli::Container::Mp4,
+            lecturejet_cli::VideoCodec::Auto | lecturejet_cli::VideoCodec::H264,
+        ) => Ok(SoftwareOutput::Mp4H264Aac),
+        (_, lecturejet_cli::VideoCodec::Hevc) => Err(
+            "HEVC output requires VAAPI hardware; omit --hardware off or use --video-codec h264"
+                .into(),
+        ),
+        _ => Err("unsupported software container/codec combination".into()),
+    }
+}
+
+fn va_candidates_for(
+    container: lecturejet_cli::Container,
+    video_codec: lecturejet_cli::VideoCodec,
+) -> &'static [SoftwareOutput] {
+    match (container, video_codec) {
+        (lecturejet_cli::Container::Mp4, lecturejet_cli::VideoCodec::Hevc) => {
+            &[SoftwareOutput::VaHevcAac]
+        }
+        (lecturejet_cli::Container::Mkv, lecturejet_cli::VideoCodec::Hevc) => {
+            &[SoftwareOutput::VaMkvHevcAac]
+        }
+        (lecturejet_cli::Container::Mp4, lecturejet_cli::VideoCodec::Auto) => {
+            &[SoftwareOutput::VaHevcAac, SoftwareOutput::VaH264Aac]
+        }
+        (lecturejet_cli::Container::Mkv, lecturejet_cli::VideoCodec::Auto) => {
+            &[SoftwareOutput::VaMkvHevcAac, SoftwareOutput::VaMkvH264Aac]
+        }
+        (lecturejet_cli::Container::Mp4, lecturejet_cli::VideoCodec::H264) => {
+            &[SoftwareOutput::VaH264Aac]
+        }
+        (lecturejet_cli::Container::Mkv, lecturejet_cli::VideoCodec::H264) => {
+            &[SoftwareOutput::VaMkvH264Aac]
+        }
+        _ => &[],
+    }
+}
+
+fn select_render_profile(
+    options: &ResolvedRender,
+    audio: AudioMode,
+    analysis: &lecturejet_app::AnalysisOutput,
+) -> Result<RenderProfile, CliError> {
+    let requested_va = options.hardware == lecturejet_cli::HardwarePolicy::Require
+        || options.vaapi_device.is_some();
+    if options.hardware == lecturejet_cli::HardwarePolicy::Off {
+        return Ok(RenderProfile {
+            output: software_output_for(options.container, options.video_codec)?,
+            audio,
+            vaapi_device: None,
+        });
+    }
+    let va_candidates = va_candidates_for(options.container, options.video_codec);
+    if !va_candidates.is_empty() {
+        let runtime = Runtime::initialize().map_err(|e| format!("media init failed: {e}"))?;
+        let mut last_error = None;
+        for &candidate_output in va_candidates {
+            let candidate = RenderProfile {
+                output: candidate_output,
+                audio,
+                vaapi_device: options.vaapi_device.clone(),
+            };
+            match runtime.qualify_software(&analysis.discovery, candidate) {
+                Ok(profile) => return Ok(profile),
+                Err(error) => last_error = Some(error),
+            }
+        }
+        let error = last_error.expect("at least one VA candidate was checked");
+        if !requested_va
+            && options.hardware == lecturejet_cli::HardwarePolicy::Prefer
+            && options.video_codec != lecturejet_cli::VideoCodec::Hevc
+        {
+            eprintln!("lecturejet: VA route unavailable ({error}); using software fallback");
+            return Ok(RenderProfile {
+                output: software_output_for(options.container, options.video_codec)?,
+                audio,
+                vaapi_device: None,
+            });
+        }
+        return Err(format!("VAAPI qualification failed: {error}").into());
+    }
+    if requested_va {
+        return Err("VAAPI is not available for the selected container/codec".into());
+    }
+    Ok(RenderProfile {
+        output: software_output_for(options.container, options.video_codec)?,
+        audio,
+        vaapi_device: None,
+    })
+}
+
 fn render_stage_label(profile: &RenderProfile) -> &'static str {
     match profile.output {
         SoftwareOutput::VaHevcAac | SoftwareOutput::VaMkvHevcAac => "render (hevc)",
         SoftwareOutput::VaH264Aac | SoftwareOutput::VaMkvH264Aac => "render (h264)",
         SoftwareOutput::Mp4H264Aac | SoftwareOutput::MkvH264Aac => "render (h264 sw)",
         SoftwareOutput::WebmVp8Opus => "render (vp8 sw)",
+        SoftwareOutput::WebmVp9Opus => "render (vp9 sw)",
     }
 }
 
@@ -888,4 +922,36 @@ fn automatic_output(input: &Path, container: lecturejet_cli::Container) -> PathB
         .and_then(|s| s.to_str())
         .unwrap_or("lecture");
     input.with_file_name(format!("{stem}.out.{extension}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn software_route_honors_vp9_and_rejects_hevc() {
+        assert_eq!(
+            software_output_for(
+                lecturejet_cli::Container::Webm,
+                lecturejet_cli::VideoCodec::Vp9
+            )
+            .ok(),
+            Some(SoftwareOutput::WebmVp9Opus)
+        );
+        assert_eq!(
+            software_output_for(
+                lecturejet_cli::Container::Webm,
+                lecturejet_cli::VideoCodec::Auto
+            )
+            .ok(),
+            Some(SoftwareOutput::WebmVp8Opus)
+        );
+        assert!(
+            software_output_for(
+                lecturejet_cli::Container::Mp4,
+                lecturejet_cli::VideoCodec::Hevc
+            )
+            .is_err()
+        );
+    }
 }
