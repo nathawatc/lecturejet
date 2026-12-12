@@ -26,8 +26,6 @@ pub struct ConfigRender {
     pub container: Option<Container>,
     pub video_codec: Option<VideoCodec>,
     pub hardware: Option<HardwarePolicy>,
-    pub threads: Option<String>,
-    pub hevc_tag: Option<String>,
     pub vaapi_device: Option<PathBuf>,
 }
 
@@ -46,15 +44,22 @@ pub struct ResolvedCommon {
     pub verbose: bool,
 }
 #[derive(Clone, Debug)]
+pub struct ResolvedProfile {
+    pub audio: AudioChoice,
+    pub container: Container,
+    pub video_codec: VideoCodec,
+    pub hardware: HardwarePolicy,
+    pub vaapi_device: Option<PathBuf>,
+}
+
+#[derive(Clone, Debug)]
 pub struct ResolvedRender {
     pub analysis: ResolvedAnalysis,
     pub audio: AudioChoice,
     pub container: Container,
     pub video_codec: VideoCodec,
-    pub hevc_tag: String,
     pub hardware: HardwarePolicy,
     pub vaapi_device: Option<PathBuf>,
-    pub threads: String,
     pub in_place: bool,
     pub force: bool,
     pub interactive: bool,
@@ -107,33 +112,14 @@ pub fn resolve_render(
     raw: RenderOptions,
     config: Option<&ConfigFile>,
 ) -> Result<ResolvedRender, String> {
-    let cfg = config.map(|c| &c.render);
+    let profile = resolve_profile(&raw.profile, config);
     let options = ResolvedRender {
         analysis: analysis(&raw.analysis, config),
-        audio: raw.audio.or(cfg.and_then(|c| c.audio)).unwrap_or_default(),
-        container: raw
-            .container
-            .or(cfg.and_then(|c| c.container))
-            .unwrap_or_default(),
-        video_codec: raw
-            .video_codec
-            .or(cfg.and_then(|c| c.video_codec))
-            .unwrap_or_default(),
-        hevc_tag: raw
-            .hevc_tag
-            .or_else(|| cfg.and_then(|c| c.hevc_tag.clone()))
-            .unwrap_or_else(|| DEFAULT_HEVC_TAG.to_owned()),
-        hardware: raw
-            .hardware
-            .or(cfg.and_then(|c| c.hardware))
-            .unwrap_or_default(),
-        vaapi_device: raw
-            .vaapi_device
-            .or_else(|| cfg.and_then(|c| c.vaapi_device.clone())),
-        threads: raw
-            .threads
-            .or_else(|| cfg.and_then(|c| c.threads.clone()))
-            .unwrap_or_else(|| DEFAULT_THREADS.to_owned()),
+        audio: profile.audio,
+        container: profile.container,
+        video_codec: profile.video_codec,
+        hardware: profile.hardware,
+        vaapi_device: profile.vaapi_device,
         in_place: raw.in_place,
         force: raw.force,
         interactive: raw.interactive,
@@ -146,42 +132,75 @@ pub fn resolve_render(
     Ok(options)
 }
 
-pub fn validate_options(options: &ResolvedRender) -> Result<(), String> {
-    if options.format == OutputFormat::Json && options.interactive {
-        return Err("--interactive cannot be combined with --format json".into());
+fn resolve_profile(raw: &ProfileOptions, config: Option<&ConfigFile>) -> ResolvedProfile {
+    let cfg = config.map(|c| &c.render);
+    ResolvedProfile {
+        audio: raw.audio.or(cfg.and_then(|c| c.audio)).unwrap_or_default(),
+        container: raw
+            .container
+            .or(cfg.and_then(|c| c.container))
+            .unwrap_or_default(),
+        video_codec: raw
+            .video_codec
+            .or(cfg.and_then(|c| c.video_codec))
+            .unwrap_or_default(),
+        hardware: raw
+            .hardware
+            .or(cfg.and_then(|c| c.hardware))
+            .unwrap_or_default(),
+        vaapi_device: raw
+            .vaapi_device
+            .clone()
+            .or_else(|| cfg.and_then(|c| c.vaapi_device.clone())),
     }
-    if options.hevc_tag != "hev1" && options.hevc_tag != "hvc1" {
-        return Err("HEVC tag must be hev1 or hvc1".into());
-    }
-    if options.in_place && options.force {
-        return Err("--in-place and --force are mutually exclusive".into());
-    }
-    if options.audio == AudioChoice::Stereo {
+}
+
+pub fn resolve_doctor(
+    raw: DoctorOptions,
+    config: Option<&ConfigFile>,
+) -> Result<(ResolvedProfile, OutputFormat), String> {
+    let profile = resolve_profile(&raw.profile, config);
+    validate_profile(&profile)?;
+    Ok((profile, raw.output.format))
+}
+
+pub fn validate_profile(profile: &ResolvedProfile) -> Result<(), String> {
+    if profile.audio == AudioChoice::Stereo {
         return Err(
             "stereo output is not supported by the current bounded renderer; use --audio mono"
                 .into(),
         );
     }
-    if options.vaapi_device.is_some() && options.hardware == HardwarePolicy::Off {
+    if profile.vaapi_device.is_some() && profile.hardware == HardwarePolicy::Off {
         return Err("--vaapi-device conflicts with --hardware off".into());
     }
-    if options.container == Container::Webm
-        && matches!(options.video_codec, VideoCodec::Hevc | VideoCodec::H264)
+    if profile.container == Container::Webm
+        && matches!(profile.video_codec, VideoCodec::Hevc | VideoCodec::H264)
     {
         return Err("WebM requires --video-codec auto or vp9".into());
     }
-    if options.container != Container::Webm && options.video_codec == VideoCodec::Vp9 {
+    if profile.container != Container::Webm && profile.video_codec == VideoCodec::Vp9 {
         return Err("VP9 output requires --container webm".into());
     }
-    if options.threads != DEFAULT_THREADS {
-        let count: u8 = options
-            .threads
-            .parse()
-            .map_err(|_| "--threads must be auto or an integer from 1 to 64")?;
-        if !(1..=64).contains(&count) {
-            return Err("--threads must be from 1 to 64".into());
-        }
+    Ok(())
+}
+
+pub fn validate_options(options: &ResolvedRender) -> Result<(), String> {
+    if options.format == OutputFormat::Json && options.interactive {
+        return Err("--interactive cannot be combined with --format json".into());
     }
+
+    if options.in_place && options.force {
+        return Err("--in-place and --force are mutually exclusive".into());
+    }
+    validate_profile(&ResolvedProfile {
+        audio: options.audio,
+        container: options.container,
+        video_codec: options.video_codec,
+        hardware: options.hardware,
+        vaapi_device: options.vaapi_device.clone(),
+    })?;
+
     if !(-120.0..=0.0).contains(&options.analysis.threshold)
         || !options.analysis.threshold.is_finite()
     {

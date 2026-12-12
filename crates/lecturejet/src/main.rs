@@ -9,8 +9,8 @@ use lecturejet_app::{
     Runtime, SoftwareOutput, discover_vaapi_devices,
 };
 use lecturejet_cli::{
-    AnalysisReport, Arguments, Command, Diagnostic, OutputFormat, ProbeReport, Report,
-    ResolvedAnalysis, ResolvedRender,
+    AnalysisReport, Arguments, Command, Diagnostic, DoctorOptions, OutputFormat, ProbeReport,
+    Report, ResolvedAnalysis, ResolvedRender,
 };
 use lecturejet_core::{CancelToken, CommitGate, SilencePolicy};
 use lecturejet_ui::{Progress, ProgressMode as UiProgressMode, TerminalGuard};
@@ -32,7 +32,7 @@ fn main() {
             options,
             check_render,
         } => probe(&input, options.output.format, check_render),
-        Command::Doctor { .. } => doctor(),
+        Command::Doctor { options } => doctor(options),
         Command::Render {
             input,
             output,
@@ -170,7 +170,17 @@ fn probe(input: &Path, format: OutputFormat, check_render: bool) -> Result<(), S
     }
     Ok(())
 }
-fn doctor() -> Result<(), String> {
+fn doctor(options: DoctorOptions) -> Result<(), String> {
+    let config = options
+        .config
+        .as_deref()
+        .map(|path| {
+            std::fs::read_to_string(path)
+                .map_err(|error| error.to_string())
+                .and_then(|text| lecturejet_cli::parse_config(&text))
+        })
+        .transpose()?;
+    let (profile, format) = lecturejet_cli::resolve_doctor(options.clone(), config.as_ref())?;
     let runtime = Runtime::initialize().map_err(|e| format!("GStreamer unavailable: {e}"))?;
     let mut checks = Vec::new();
     for name in [
@@ -184,10 +194,12 @@ fn doctor() -> Result<(), String> {
         "openh264enc",
         "faac",
         "mp4mux",
+        "vah264enc",
+        "vah265enc",
+        "audiornnoise",
     ] {
         checks.push(format!(
-            "{}: {}",
-            name,
+            "{name}: {}",
             if runtime.factory_available(name) {
                 "available"
             } else {
@@ -208,39 +220,44 @@ fn doctor() -> Result<(), String> {
                 .join(", ")
         }
     ));
-    checks.push(format!(
-        "VA H.264 encoder: {}",
-        if runtime.factory_available("vah264enc") {
-            "available"
-        } else {
-            "missing"
+    if let Some(device) = profile.vaapi_device
+        && !va_nodes.iter().any(|candidate| candidate == &device)
+    {
+        return Err(format!(
+            "VAAPI device is not an available render node: {}",
+            device.display()
+        ));
+    }
+    if let Some(output_dir) = options.output_dir {
+        if !output_dir.is_dir() {
+            return Err(format!(
+                "doctor output directory is not a directory: {}",
+                output_dir.display()
+            ));
         }
-    ));
-    checks.push(format!(
-        "VA H.265 encoder: {}",
-        if runtime.factory_available("vah265enc") {
-            "available"
-        } else {
-            "missing"
-        }
-    ));
-    checks.push(format!(
-        "RNNoise: {}",
-        if runtime.factory_available("audiornnoise") {
-            "available"
-        } else {
-            "missing"
-        }
-    ));
-    checks.push(format!(
-        "staging directory: {}",
-        if std::env::temp_dir().is_dir() {
-            "ready"
-        } else {
-            "unavailable"
-        }
-    ));
-    println!("GStreamer doctor\n{}", checks.join("\n"));
+        checks.push(format!(
+            "output directory: ready ({})",
+            output_dir.display()
+        ));
+    }
+    checks.push(format!("selected container: {:?}", profile.container));
+    checks.push(format!("selected video codec: {:?}", profile.video_codec));
+    checks.push(format!("selected hardware policy: {:?}", profile.hardware));
+    if format == OutputFormat::Json {
+        let report = Report {
+            schema_version: 1,
+            command: "doctor",
+            status: "success",
+            result: checks,
+            diagnostics: Vec::new(),
+        };
+        println!(
+            "{}",
+            lecturejet_cli::encode_report(&report).map_err(|e| e.to_string())?
+        );
+    } else {
+        println!("GStreamer doctor\n{}", checks.join("\n"));
+    }
     Ok(())
 }
 fn render(
@@ -472,15 +489,7 @@ fn wizard(options: &mut ResolvedRender) -> Result<(), String> {
         options.analysis.rnnoise =
             ask_confirm("Enable RNNoise denoising?", options.analysis.rnnoise)?;
     }
-    if options.video_codec == lecturejet_cli::VideoCodec::Hevc
-        && options.container == lecturejet_cli::Container::Mp4
-    {
-        let tag = ask("HEVC tag (hev1/hvc1)", Some(&options.hevc_tag))?;
-        if tag != "hev1" && tag != "hvc1" {
-            return Err("wizard: HEVC tag must be hev1 or hvc1".into());
-        }
-        options.hevc_tag = tag;
-    }
+
     Ok(())
 }
 

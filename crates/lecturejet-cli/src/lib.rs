@@ -5,12 +5,14 @@ mod config;
 mod report;
 
 pub use args::{
-    AnalysisOptions, Arguments, AudioChoice, Command, CommonOptions, Container, HardwarePolicy,
-    OutputFormat, OutputOptions, ProgressMode, RenderOptions, VideoCodec,
+    AnalysisOptions, Arguments, AudioChoice, Command, CommonOptions, Container, DoctorOptions,
+    HardwarePolicy, OutputFormat, OutputOptions, ProfileOptions, ProgressMode, RenderOptions,
+    VideoCodec,
 };
 pub use config::{
-    ConfigAnalysis, ConfigFile, ConfigRender, ResolvedAnalysis, ResolvedCommon, ResolvedRender,
-    parse_config, resolve_common, resolve_render, validate_options,
+    ConfigAnalysis, ConfigFile, ConfigRender, ResolvedAnalysis, ResolvedCommon, ResolvedProfile,
+    ResolvedRender, parse_config, resolve_common, resolve_doctor, resolve_render, validate_options,
+    validate_profile,
 };
 pub use report::{AnalysisReport, Diagnostic, ProbeReport, Report, encode_report};
 
@@ -52,13 +54,13 @@ mod tests {
                 margin: None,
                 rnnoise: None,
             },
-            audio: None,
-            container: None,
-            video_codec: None,
-            hevc_tag: None,
-            hardware: None,
-            vaapi_device: None,
-            threads: None,
+            profile: ProfileOptions {
+                audio: None,
+                container: None,
+                video_codec: None,
+                hardware: None,
+                vaapi_device: None,
+            },
             in_place: false,
             force: false,
             interactive: false,

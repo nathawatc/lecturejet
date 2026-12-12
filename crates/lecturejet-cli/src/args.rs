@@ -6,8 +6,6 @@ use std::path::PathBuf;
 pub const DEFAULT_THRESHOLD: f32 = -38.0;
 pub const DEFAULT_MIN_SILENCE_MS: u64 = 450;
 pub const DEFAULT_MARGIN_MS: u64 = 150;
-pub const DEFAULT_HEVC_TAG: &str = "hev1";
-pub const DEFAULT_THREADS: &str = "auto";
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, ValueEnum, Deserialize)]
 pub enum OutputFormat {
@@ -74,23 +72,25 @@ pub struct OutputOptions {
 }
 
 #[derive(Clone, Debug, Args)]
-pub struct RenderOptions {
-    #[command(flatten)]
-    pub analysis: AnalysisOptions,
+pub struct ProfileOptions {
     #[arg(long, value_enum)]
     pub audio: Option<AudioChoice>,
     #[arg(long, value_enum)]
     pub container: Option<Container>,
     #[arg(long = "video-codec", value_enum)]
     pub video_codec: Option<VideoCodec>,
-    #[arg(long, value_parser = parse_hevc_tag)]
-    pub hevc_tag: Option<String>,
     #[arg(long, value_enum)]
     pub hardware: Option<HardwarePolicy>,
     #[arg(long)]
     pub vaapi_device: Option<PathBuf>,
-    #[arg(long)]
-    pub threads: Option<String>,
+}
+
+#[derive(Clone, Debug, Args)]
+pub struct RenderOptions {
+    #[command(flatten)]
+    pub analysis: AnalysisOptions,
+    #[command(flatten)]
+    pub profile: ProfileOptions,
     #[arg(long)]
     pub in_place: bool,
     #[arg(long)]
@@ -115,6 +115,18 @@ pub struct CommonOptions {
     pub config: Option<PathBuf>,
 }
 
+#[derive(Clone, Debug, Args)]
+pub struct DoctorOptions {
+    #[command(flatten)]
+    pub profile: ProfileOptions,
+    #[command(flatten)]
+    pub output: OutputOptions,
+    #[arg(long)]
+    pub config: Option<PathBuf>,
+    #[arg(long)]
+    pub output_dir: Option<PathBuf>,
+}
+
 #[derive(Clone, Debug, Subcommand)]
 pub enum Command {
     Render {
@@ -136,10 +148,8 @@ pub enum Command {
         options: CommonOptions,
     },
     Doctor {
-        #[arg(long)]
-        output_dir: Option<PathBuf>,
         #[command(flatten)]
-        options: CommonOptions,
+        options: DoctorOptions,
     },
     Completions {
         shell: Shell,
@@ -185,11 +195,5 @@ fn parse_margin(value: &str) -> Result<u64, String> {
         Ok(value)
     } else {
         Err("margin must be from 0 to 3600000 ms".into())
-    }
-}
-fn parse_hevc_tag(value: &str) -> Result<String, String> {
-    match value {
-        "hev1" | "hvc1" => Ok(value.to_owned()),
-        _ => Err("HEVC tag must be hev1 or hvc1".into()),
     }
 }
