@@ -262,6 +262,12 @@ fn render(
         let config = lecturejet_cli::parse_config(&text)?;
         lecturejet_cli::apply_config_render(&mut options, &config);
     }
+    if !options.interactive && !options.non_interactive && lecturejet_ui::terminals_usable() {
+        options.interactive = true;
+    }
+    if options.interactive {
+        wizard(&mut options)?;
+    }
     validate_options(&options)?;
     let _terminal_guard = if options.interactive {
         Some(TerminalGuard::enter().map_err(|e| format!("interactive terminal unavailable: {e}"))?)
@@ -355,6 +361,7 @@ fn render(
     } else {
         PublishMode::NoReplace
     };
+    progress.dashboard("render", 0, Some(analysis.plan.kept_samples()), "starting");
     progress.phase("render");
     let outcome = prepared
         .render_and_publish_with_mode(&destination, mode, &cancel, &CommitGate::new())
@@ -394,6 +401,90 @@ fn render(
     }
     Ok(())
 }
+fn ask(prompt: &str, default: Option<&str>) -> Result<String, String> {
+    lecturejet_ui::prompt_line(prompt, default).map_err(|error| error.to_string())
+}
+
+fn ask_confirm(prompt: &str, default: bool) -> Result<bool, String> {
+    lecturejet_ui::confirm(prompt, default).map_err(|error| error.to_string())
+}
+
+fn wizard(options: &mut RenderOptions) -> Result<(), String> {
+    eprintln!("lecturejet interactive wizard (Enter keeps the shown default)");
+    let container = ask(
+        "Container (mp4/mkv/webm)",
+        Some(match options.container {
+            lecturejet_cli::Container::Mp4 => "mp4",
+            lecturejet_cli::Container::Mkv => "mkv",
+            lecturejet_cli::Container::Webm => "webm",
+        }),
+    )?;
+    options.container = match container.to_ascii_lowercase().as_str() {
+        "mp4" => lecturejet_cli::Container::Mp4,
+        "mkv" => lecturejet_cli::Container::Mkv,
+        "webm" => lecturejet_cli::Container::Webm,
+        _ => return Err("wizard: container must be mp4, mkv, or webm".into()),
+    };
+    let codec = ask(
+        "Video codec (auto/h264/hevc/vp9)",
+        Some(match options.video_codec {
+            lecturejet_cli::VideoCodec::Auto => "auto",
+            lecturejet_cli::VideoCodec::H264 => "h264",
+            lecturejet_cli::VideoCodec::Hevc => "hevc",
+            lecturejet_cli::VideoCodec::Vp9 => "vp9",
+        }),
+    )?;
+    options.video_codec = match codec.to_ascii_lowercase().as_str() {
+        "auto" => lecturejet_cli::VideoCodec::Auto,
+        "h264" => lecturejet_cli::VideoCodec::H264,
+        "hevc" => lecturejet_cli::VideoCodec::Hevc,
+        "vp9" => lecturejet_cli::VideoCodec::Vp9,
+        _ => return Err("wizard: codec must be auto, h264, hevc, or vp9".into()),
+    };
+    let hardware = ask(
+        "Hardware (prefer/require/off)",
+        Some(match options.hardware {
+            lecturejet_cli::HardwarePolicy::Prefer => "prefer",
+            lecturejet_cli::HardwarePolicy::Require => "require",
+            lecturejet_cli::HardwarePolicy::Off => "off",
+        }),
+    )?;
+    options.hardware = match hardware.to_ascii_lowercase().as_str() {
+        "prefer" => lecturejet_cli::HardwarePolicy::Prefer,
+        "require" => lecturejet_cli::HardwarePolicy::Require,
+        "off" => lecturejet_cli::HardwarePolicy::Off,
+        _ => return Err("wizard: hardware must be prefer, require, or off".into()),
+    };
+    let audio = ask(
+        "Audio (mono/stereo)",
+        Some(match options.audio {
+            lecturejet_cli::AudioChoice::Mono => "mono",
+            lecturejet_cli::AudioChoice::Stereo => "stereo",
+        }),
+    )?;
+    options.audio = match audio.to_ascii_lowercase().as_str() {
+        "mono" => lecturejet_cli::AudioChoice::Mono,
+        "stereo" => lecturejet_cli::AudioChoice::Stereo,
+        _ => return Err("wizard: audio must be mono or stereo".into()),
+    };
+    if options.audio == lecturejet_cli::AudioChoice::Stereo {
+        options.analysis.rnnoise = false;
+    } else {
+        options.analysis.rnnoise =
+            ask_confirm("Enable RNNoise denoising?", options.analysis.rnnoise)?;
+    }
+    if options.video_codec == lecturejet_cli::VideoCodec::Hevc
+        && options.container == lecturejet_cli::Container::Mp4
+    {
+        let tag = ask("HEVC tag (hev1/hvc1)", Some(&options.hevc_tag))?;
+        if tag != "hev1" && tag != "hvc1" {
+            return Err("wizard: HEVC tag must be hev1 or hvc1".into());
+        }
+        options.hevc_tag = tag;
+    }
+    Ok(())
+}
+
 fn automatic_output(input: &Path, container: lecturejet_cli::Container) -> PathBuf {
     let extension = match container {
         lecturejet_cli::Container::Mp4 => "mp4",

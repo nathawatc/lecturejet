@@ -290,6 +290,14 @@ pub fn validate_options(options: &RenderOptions) -> Result<(), String> {
     if options.vaapi_device.is_some() && options.hardware == HardwarePolicy::Off {
         return Err("--vaapi-device conflicts with --hardware off".into());
     }
+    if options.container == Container::Webm
+        && matches!(options.video_codec, VideoCodec::Hevc | VideoCodec::H264)
+    {
+        return Err("WebM requires --video-codec auto or vp9".into());
+    }
+    if options.container != Container::Webm && options.video_codec == VideoCodec::Vp9 {
+        return Err("VP9 output requires --container webm".into());
+    }
     if options.threads != "auto" {
         let n: u8 = options
             .threads

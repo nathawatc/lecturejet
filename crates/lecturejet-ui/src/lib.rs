@@ -83,6 +83,22 @@ impl Progress {
         self.emit(message.into());
     }
 
+    /// Renders a bounded dashboard snapshot. Counters are caller-owned so the UI
+    /// never retains per-frame state or grows with the media duration.
+    pub fn dashboard(
+        &mut self,
+        stage: &'static str,
+        completed: u64,
+        total: Option<u64>,
+        detail: &str,
+    ) {
+        let progress = total
+            .filter(|total| *total > 0)
+            .map(|total| format!(" {:.1}%", (completed as f64 * 100.0) / total as f64))
+            .unwrap_or_default();
+        self.emit(format!("{stage}:{progress} {completed} {detail}"));
+    }
+
     fn emit(&mut self, message: String) {
         if self.mode == ProgressMode::Off || self.last.elapsed() < Duration::from_millis(100) {
             return;

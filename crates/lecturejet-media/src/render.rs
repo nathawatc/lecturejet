@@ -12,6 +12,9 @@ use crate::{
     discover_vaapi_devices,
 };
 
+mod seek;
+use seek::SeekPlanner;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SoftwareOutput {
     WebmVp8Opus,
@@ -118,6 +121,8 @@ impl Runtime {
         if plan.kept_samples() == 0 {
             return Err(MediaError::ArithmeticOverflow);
         }
+        let seek_planner = SeekPlanner::new(plan, discovery.seekable());
+        let _seek_decision = seek_planner.decision();
         let (input, audio_sink, video_sink) = build_input(discovery, profile.audio)?;
         let _input_shutdown = PipelineShutdown(input.clone());
         input
@@ -132,8 +137,7 @@ impl Runtime {
         let video_caps = first_video
             .caps()
             .ok_or_else(|| MediaError::Pipeline("video sample has no caps".into()))?;
-        let output_graph =
-            build_output(audio_caps, video_caps, output.as_raw_fd(), profile.output)?;
+        let output_graph = build_output(audio_caps, video_caps, output.as_raw_fd(), &profile)?;
         let _output_shutdown = PipelineShutdown(output_graph.pipeline.clone());
         let (audio_src, video_src) = output_graph.sources;
         output_graph
@@ -327,8 +331,9 @@ fn build_output(
     audio_caps: &gst::CapsRef,
     video_caps: &gst::CapsRef,
     fd: i32,
-    output: SoftwareOutput,
+    profile: &RenderProfile,
 ) -> Result<OutputGraph, MediaError> {
+    let output = profile.output;
     let pipeline = gst::Pipeline::new();
     let audio_src = make_src("audio-input", audio_caps)?;
     let video_src = make_src("video-input", video_caps)?;
@@ -338,6 +343,17 @@ fn build_output(
     video_queue.set_property("max-size-buffers", 4u32);
     let audio_convert = make_element("audioconvert")?;
     let video_convert = make_element("videoconvert")?;
+    let va_route = matches!(
+        output,
+        SoftwareOutput::VaH264Aac | SoftwareOutput::VaHevcAac
+    );
+    let va_upload = if va_route && gst::ElementFactory::find("vapostproc").is_some() {
+        let element = make_element("vapostproc")?;
+        configure_va_device(&element, profile.vaapi_device.as_deref());
+        Some(element)
+    } else {
+        None
+    };
     let (audio_encoder, audio_parser, video_encoder, video_parser, mux) = match output {
         SoftwareOutput::WebmVp8Opus => (
             make_element("opusenc")?,
@@ -377,6 +393,9 @@ fn build_output(
             })?,
         ),
     };
+    if va_route {
+        configure_va_device(&video_encoder, profile.vaapi_device.as_deref());
+    }
     let sink = make_element("fdsink")?;
     sink.set_property("fd", fd);
     let mut elements = vec![
@@ -397,6 +416,9 @@ fn build_output(
     if let Some(parser) = &video_parser {
         elements.push(parser.clone());
     }
+    if let Some(upload) = &va_upload {
+        elements.push(upload.clone());
+    }
     pipeline
         .add_many(&elements)
         .map_err(|e| MediaError::Pipeline(e.to_string()))?;
@@ -411,12 +433,11 @@ fn build_output(
     }
     audio_chain.push(&mux);
     gst::Element::link_many(audio_chain).map_err(|e| MediaError::Pipeline(e.to_string()))?;
-    let mut video_chain = vec![
-        video_src.upcast_ref(),
-        &video_queue,
-        &video_convert,
-        &video_encoder,
-    ];
+    let mut video_chain = vec![video_src.upcast_ref(), &video_queue, &video_convert];
+    if let Some(upload) = &va_upload {
+        video_chain.push(upload);
+    }
+    video_chain.push(&video_encoder);
     if let Some(parser) = &video_parser {
         video_chain.push(parser);
     }
@@ -708,6 +729,16 @@ fn make_element(factory: &str) -> Result<gst::Element, MediaError> {
     gst::ElementFactory::make(factory)
         .build()
         .map_err(|e| MediaError::Pipeline(e.to_string()))
+}
+
+/// Configure the native VA route without exposing GStreamer types outside media.
+/// Different driver generations expose the device as either a string or a
+/// property-backed object; the string form is the portable GStreamer contract.
+fn configure_va_device(element: &gst::Element, device: Option<&std::path::Path>) {
+    let Some(device) = device else { return };
+    if element.find_property("device").is_some() {
+        element.set_property_from_str("device", &device.display().to_string());
+    }
 }
 
 #[cfg(test)]
