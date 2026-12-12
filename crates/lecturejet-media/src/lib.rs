@@ -2,10 +2,6 @@
 
 use std::any::TypeId;
 use std::path::Path;
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
-};
 
 use gstreamer as gst;
 use gstreamer::prelude::*;
@@ -13,21 +9,7 @@ use gstreamer_app as gst_app;
 use gstreamer_pbutils::{self as pbutils, prelude::DiscovererStreamInfoExt};
 use lecturejet_core::{SAMPLE_RATE, SampleIndex48k, SourceTime};
 
-/// A cancellation token that can be shared with media work without exposing GLib types.
-#[derive(Clone, Debug, Default)]
-pub struct CancelToken(Arc<AtomicBool>);
-
-impl CancelToken {
-    pub fn new() -> Self {
-        Self::default()
-    }
-    pub fn cancel(&self) {
-        self.0.store(true, Ordering::Release);
-    }
-    pub fn is_cancelled(&self) -> bool {
-        self.0.load(Ordering::Acquire)
-    }
-}
+pub use lecturejet_core::CancelToken;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AudioMode {
@@ -103,6 +85,72 @@ pub struct StreamInfo {
     pub rate: Option<u32>,
 }
 
+/// Stable identity bound during discovery and required by every later media pass.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct StreamIdentity {
+    ordinal: usize,
+    stream_id: String,
+    caps: String,
+}
+
+impl StreamIdentity {
+    fn from_info(info: &StreamInfo) -> Result<Self, MediaError> {
+        Ok(Self {
+            ordinal: info.ordinal,
+            stream_id: info
+                .stream_id
+                .clone()
+                .ok_or(MediaError::AmbiguousStreamBinding)?,
+            caps: info.caps.clone(),
+        })
+    }
+    pub fn ordinal(&self) -> usize {
+        self.ordinal
+    }
+    pub fn stream_id(&self) -> &str {
+        &self.stream_id
+    }
+}
+
+/// Signed source-to-common-origin offset. Keeping this signed avoids clamping an early track.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PresentationOffset(i128);
+
+impl PresentationOffset {
+    pub const fn from_nanos(nanos: i128) -> Self {
+        Self(nanos)
+    }
+    pub const fn as_nanos(self) -> i128 {
+        self.0
+    }
+    pub fn map(self, timestamp: i128) -> Option<i128> {
+        timestamp.checked_sub(self.0)
+    }
+}
+
+/// Timestamp conversion used by both analysis and render readers.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TimestampMapper {
+    origin: i128,
+}
+
+impl TimestampMapper {
+    pub const fn new(origin: PresentationOffset) -> Self {
+        Self { origin: origin.0 }
+    }
+    pub fn map(self, timestamp: i128) -> Option<i128> {
+        timestamp.checked_sub(self.origin)
+    }
+    pub fn sample_index(self, timestamp: i128) -> Option<u64> {
+        let relative = self.map(timestamp)?;
+        if relative < 0 {
+            return None;
+        }
+        let scaled = (relative as u128).checked_mul(SAMPLE_RATE as u128)?;
+        u64::try_from((scaled + 500_000_000) / 1_000_000_000).ok()
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Discovery {
     uri: String,
@@ -111,6 +159,7 @@ pub struct Discovery {
     audio: Vec<StreamInfo>,
     video_streams: usize,
     selected_audio: usize,
+    selected_audio_identity: StreamIdentity,
     missing_plugins: Vec<String>,
 }
 
@@ -129,6 +178,14 @@ impl Discovery {
     }
     pub fn selected_audio(&self) -> &StreamInfo {
         &self.audio[self.selected_audio]
+    }
+    pub fn selected_audio_identity(&self) -> &StreamIdentity {
+        &self.selected_audio_identity
+    }
+    pub fn verify_audio_identity(&self, identity: &StreamIdentity) -> Result<(), MediaError> {
+        (identity == &self.selected_audio_identity)
+            .then_some(())
+            .ok_or(MediaError::AmbiguousStreamBinding)
     }
     pub fn missing_plugins(&self) -> &[String] {
         &self.missing_plugins
@@ -204,6 +261,7 @@ impl Runtime {
         let duration = info
             .duration()
             .and_then(|d| SourceTime::from_nanos(d.nseconds()));
+        let selected_audio_identity = StreamIdentity::from_info(&audio[0])?;
         Ok(Discovery {
             uri,
             duration,
@@ -211,6 +269,7 @@ impl Runtime {
             audio,
             video_streams: info.video_streams().len(),
             selected_audio: 0,
+            selected_audio_identity,
             missing_plugins,
         })
     }
@@ -472,6 +531,18 @@ pub fn binding_owner_marker() -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn timestamp_mapping_preserves_offsets_and_rounds_later_on_ties() {
+        let mapper = TimestampMapper::new(PresentationOffset::from_nanos(1_000_000_000));
+        assert_eq!(mapper.map(1_250_000_000), Some(250_000_000));
+        assert_eq!(mapper.sample_index(1_250_000_000), Some(12_000));
+        assert_eq!(mapper.sample_index(999_999_999), None);
+        assert_eq!(
+            TimestampMapper::new(PresentationOffset::from_nanos(0)).sample_index(10_416_666),
+            Some(500)
+        );
+    }
+
     #[test]
     fn cancel_token_is_signal_only() {
         let token = CancelToken::new();
