@@ -8,6 +8,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use lecturejet_core::{CancelToken, CommitDecision, CommitGate};
 
 #[cfg(unix)]
+use rustix::fs::{CWD, Mode, OFlags, openat};
+#[cfg(unix)]
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 
 static STAGE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
@@ -35,12 +37,6 @@ impl InputIdentity {
             }
         }
     }
-}
-
-pub fn identity_epoch(identity: InputIdentity) -> lecturejet_core::SourceTime {
-    let _ = rustix::fs::CWD;
-    lecturejet_core::SourceTime::from_nanos(identity.inode)
-        .expect("inode identity is non-zero in production")
 }
 
 #[derive(Debug)]
@@ -79,10 +75,21 @@ pub struct OpenedInput {
 
 impl OpenedInput {
     pub fn open(path: &Path) -> Result<Self, PublicationError> {
-        let file = OpenOptions::new()
-            .read(true)
-            .custom_flags(libc_free_flags())
-            .open(path)?;
+        #[cfg(unix)]
+        let file = {
+            // O_NONBLOCK prevents blocking indefinitely if `path` is a FIFO/named pipe
+            // before we check `metadata.is_file()`; it has no effect on regular file reads.
+            let fd = openat(
+                CWD,
+                path,
+                OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC,
+                Mode::empty(),
+            )
+            .map_err(io::Error::from)?;
+            File::from(fd)
+        };
+        #[cfg(not(unix))]
+        let file = File::open(path)?;
         let metadata = file.metadata()?;
         if !metadata.is_file() {
             return Err(PublicationError::NotRegularInput);
@@ -111,18 +118,20 @@ impl OpenedInput {
         &self.file
     }
     pub fn unchanged(&self) -> Result<bool, PublicationError> {
-        let metadata = self.file.metadata()?;
-        Ok(metadata.is_file()
-            && InputIdentity::from_metadata(&metadata) == self.identity
-            && metadata.len() == self.len
-            && metadata.modified().ok() == self.modified)
+        let fd_meta = self.file.metadata()?;
+        let path_meta = match fs::metadata(&self.path) {
+            Ok(meta) => meta,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(error) => return Err(PublicationError::Io(error)),
+        };
+        let matches = |metadata: &std::fs::Metadata| {
+            metadata.is_file()
+                && InputIdentity::from_metadata(metadata) == self.identity
+                && metadata.len() == self.len
+                && metadata.modified().ok() == self.modified
+        };
+        Ok(matches(&fd_meta) && matches(&path_meta))
     }
-}
-
-// O_APPEND is deliberately not used. The helper keeps the open policy in one place and avoids
-// importing libc or exposing platform flags in the public API.
-const fn libc_free_flags() -> i32 {
-    0
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -137,6 +146,7 @@ pub struct PreparedDestination {
     leaf: String,
     mode: PublishMode,
     stage_dir: PathBuf,
+    transferred: bool,
 }
 
 pub fn same_file_identity(input: &Path, destination: &Path) -> Result<bool, PublicationError> {
@@ -167,13 +177,17 @@ pub fn preflight_destination(path: &Path, mode: PublishMode) -> Result<(), Publi
     if !parent.is_dir() {
         return Err(PublicationError::InvalidDestination);
     }
-    if let Ok(metadata) = fs::symlink_metadata(path) {
-        if metadata.file_type().is_symlink() || metadata.is_dir() {
-            return Err(PublicationError::DestinationHasUnsupportedType);
+    match fs::symlink_metadata(path) {
+        Ok(metadata) => {
+            if !metadata.is_file() {
+                return Err(PublicationError::DestinationHasUnsupportedType);
+            }
+            if mode == PublishMode::NoReplace {
+                return Err(PublicationError::DestinationExists);
+            }
         }
-        if mode == PublishMode::NoReplace {
-            return Err(PublicationError::DestinationExists);
-        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(PublicationError::Io(error)),
     }
     Ok(())
 }
@@ -187,33 +201,59 @@ impl PreparedDestination {
             .and_then(|v| v.to_str())
             .ok_or(PublicationError::InvalidDestination)?
             .to_owned();
-        let id = STAGE_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-        let stage_dir = parent.join(format!(".lecturejet-stage-{}-{id}", std::process::id()));
-        fs::create_dir(&stage_dir)?;
+        let mut stage_dir = None;
+        for _ in 0..64 {
+            let id = STAGE_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+            let candidate = parent.join(format!(".lecturejet-stage-{}-{id}", std::process::id()));
+            match fs::create_dir(&candidate) {
+                Ok(()) => {
+                    stage_dir = Some(candidate);
+                    break;
+                }
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(error) => return Err(PublicationError::Io(error)),
+            }
+        }
+        let stage_dir = stage_dir.ok_or_else(|| {
+            PublicationError::Io(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "could not allocate unique staging directory",
+            ))
+        })?;
         Ok(Self {
             parent,
             leaf,
             mode,
             stage_dir,
+            transferred: false,
         })
     }
 
-    pub fn stage(self) -> Result<StagedOutput, PublicationError> {
+    pub fn stage(mut self) -> Result<StagedOutput, PublicationError> {
         let path = self.stage_dir.join("output");
         let file = OpenOptions::new()
             .write(true)
             .create_new(true)
             .mode(0o600)
             .open(&path)?;
+        self.transferred = true;
         Ok(StagedOutput {
-            parent: self.parent,
-            leaf: self.leaf,
+            parent: self.parent.clone(),
+            leaf: self.leaf.clone(),
             mode: self.mode,
-            stage_dir: self.stage_dir,
+            stage_dir: self.stage_dir.clone(),
             path,
             file: Some(file),
             transferred: false,
         })
+    }
+}
+
+impl Drop for PreparedDestination {
+    fn drop(&mut self) {
+        if !self.transferred {
+            let _ = fs::remove_dir(&self.stage_dir);
+        }
     }
 }
 
@@ -235,7 +275,7 @@ pub struct SealedOutput {
     mode: PublishMode,
     stage_dir: PathBuf,
     path: PathBuf,
-    identity: InputIdentity,
+    consumed: bool,
 }
 
 impl StagedOutput {
@@ -249,8 +289,6 @@ impl StagedOutput {
         let mut file = writer(file)?;
         file.flush()?;
         file.sync_all()?;
-        let metadata = file.metadata()?;
-        let identity = InputIdentity::from_metadata(&metadata);
         drop(file);
         let dir = File::open(&self.stage_dir)?;
         dir.sync_all()?;
@@ -261,7 +299,7 @@ impl StagedOutput {
             mode: self.mode,
             stage_dir: self.stage_dir.clone(),
             path: self.path.clone(),
-            identity,
+            consumed: false,
         })
     }
 }
@@ -281,22 +319,25 @@ pub struct PublicationOutcome {
 }
 
 impl SealedOutput {
-    pub fn discard(self) {
+    pub fn discard(mut self) {
+        self.consumed = true;
         self.cleanup();
     }
 
     pub fn publish(
-        self,
+        mut self,
         gate: &CommitGate,
         cancel: &CancelToken,
     ) -> Result<PublicationOutcome, PublicationError> {
         match gate.try_commit(cancel) {
             CommitDecision::Commit => {}
             CommitDecision::Cancelled => {
+                self.consumed = true;
                 self.cleanup();
                 return Err(PublicationError::Cancelled);
             }
             CommitDecision::AlreadyConsumed => {
+                self.consumed = true;
                 self.cleanup();
                 return Err(PublicationError::AlreadyCommitted);
             }
@@ -306,14 +347,20 @@ impl SealedOutput {
         match self.mode {
             PublishMode::Replace => {
                 if let Err(error) = fs::rename(&self.path, &destination) {
+                    self.consumed = true;
                     self.cleanup();
                     return Err(PublicationError::Io(error));
                 }
             }
             PublishMode::NoReplace => {
                 if let Err(error) = fs::hard_link(&self.path, &destination) {
+                    self.consumed = true;
                     self.cleanup();
-                    return Err(PublicationError::Io(error));
+                    return Err(if error.kind() == io::ErrorKind::AlreadyExists {
+                        PublicationError::DestinationExists
+                    } else {
+                        PublicationError::Io(error)
+                    });
                 }
                 // The destination is visible after hard_link. A later cleanup failure must
                 // not turn that observable publication into an ordinary failed attempt.
@@ -334,7 +381,7 @@ impl SealedOutput {
         } else {
             PublicationDisposition::PublishedWithWarning
         };
-        let _ = self.identity;
+        self.consumed = true;
         Ok(PublicationOutcome {
             disposition,
             path: destination,
@@ -344,6 +391,14 @@ impl SealedOutput {
     fn cleanup(&self) {
         let _ = fs::remove_file(&self.path);
         let _ = fs::remove_dir(&self.stage_dir);
+    }
+}
+
+impl Drop for SealedOutput {
+    fn drop(&mut self) {
+        if !self.consumed {
+            self.cleanup();
+        }
     }
 }
 
@@ -439,6 +494,96 @@ mod tests {
             Err(PublicationError::Cancelled)
         ));
         assert!(!destination.exists());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn atomic_input_replacement_is_rejected() {
+        let root = std::env::temp_dir().join(format!(
+            "lecturejet-pub-atomic-replace-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let input = root.join("input");
+        let replacement = root.join("replacement");
+        fs::write(&input, b"before").unwrap();
+        let opened = OpenedInput::open(&input).unwrap();
+        fs::write(&replacement, b"before").unwrap();
+        fs::rename(&replacement, &input).unwrap();
+        assert!(!opened.unchanged().unwrap());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn dropping_prepared_and_sealed_outputs_cleans_up_stage_dirs() {
+        let root = std::env::temp_dir().join(format!("lecturejet-pub-drop-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let destination = root.join("output.mp4");
+        {
+            let _prepared =
+                PreparedDestination::prepare(&destination, PublishMode::NoReplace).unwrap();
+        }
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 0);
+        {
+            let _sealed = PreparedDestination::prepare(&destination, PublishMode::NoReplace)
+                .unwrap()
+                .stage()
+                .unwrap()
+                .write_and_seal(|mut file| {
+                    file.write_all(b"partial")?;
+                    Ok(file)
+                })
+                .unwrap();
+        }
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 0);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn no_replace_publish_race_returns_destination_exists_and_cleans_stage() {
+        let root =
+            std::env::temp_dir().join(format!("lecturejet-pub-noreplace-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let destination = root.join("output.mp4");
+        let sealed = PreparedDestination::prepare(&destination, PublishMode::NoReplace)
+            .unwrap()
+            .stage()
+            .unwrap()
+            .write_and_seal(Ok)
+            .unwrap();
+        fs::write(&destination, b"raced").unwrap();
+        assert!(matches!(
+            sealed.publish(&CommitGate::new(), &CancelToken::new()),
+            Err(PublicationError::DestinationExists)
+        ));
+        assert_eq!(fs::read(&destination).unwrap(), b"raced");
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fifo_input_is_rejected_without_blocking() {
+        let root = std::env::temp_dir().join(format!("lecturejet-pub-fifo-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let fifo = root.join("pipe.mp4");
+        let status = std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        assert!(matches!(
+            OpenedInput::open(&fifo),
+            Err(PublicationError::NotRegularInput)
+        ));
+        assert!(matches!(
+            preflight_destination(&fifo, PublishMode::Replace),
+            Err(PublicationError::DestinationHasUnsupportedType)
+        ));
         let _ = fs::remove_dir_all(root);
     }
 }
