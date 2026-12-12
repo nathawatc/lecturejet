@@ -82,9 +82,9 @@ fn main() {
         Command::Analyze { input, options } => analyze(&input, options).map(|()| 0),
         Command::Probe {
             input,
-            options,
+            output,
             check_render,
-        } => probe(&input, options.output.format, check_render)
+        } => probe(&input, output.format, check_render)
             .map(|()| 0)
             .map_err(CliError::from),
         Command::Doctor { options } => doctor(options).map(|()| 0).map_err(CliError::from),
@@ -468,14 +468,22 @@ fn doctor(options: DoctorOptions) -> Result<(), String> {
     for name in [
         "playbin",
         "appsink",
+        "appsrc",
+        "fdsink",
         "audioconvert",
         "audioresample",
+        "videoconvert",
         "vp8enc",
+        "vp9enc",
         "opusenc",
         "webmmux",
         "openh264enc",
+        "h264parse",
+        "h265parse",
         "faac",
+        "aacparse",
         "mp4mux",
+        "matroskamux",
         "vah264enc",
         "vah265enc",
         "audiornnoise",
@@ -502,6 +510,11 @@ fn doctor(options: DoctorOptions) -> Result<(), String> {
                 .join(", ")
         }
     ));
+    if profile.hardware == lecturejet_cli::HardwarePolicy::Require && va_nodes.is_empty() {
+        return Err(
+            "hardware policy requires VAAPI, but no /dev/dri/renderD* nodes are available".into(),
+        );
+    }
     if let Some(device) = profile.vaapi_device
         && !va_nodes.iter().any(|candidate| candidate == &device)
     {

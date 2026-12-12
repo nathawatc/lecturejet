@@ -67,8 +67,6 @@ pub struct OutputOptions {
     pub format: OutputFormat,
     #[arg(long, value_enum, default_value_t = ProgressMode::Auto)]
     pub progress: ProgressMode,
-    #[arg(short, long)]
-    pub verbose: bool,
 }
 
 #[derive(Clone, Debug, Args)]
@@ -116,11 +114,9 @@ pub struct CommonOptions {
 }
 
 #[derive(Clone, Debug, Args)]
-pub struct DoctorOutputOptions {
+pub struct FormatOptions {
     #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
     pub format: OutputFormat,
-    #[arg(short, long)]
-    pub verbose: bool,
 }
 
 #[derive(Clone, Debug, Args)]
@@ -128,7 +124,7 @@ pub struct DoctorOptions {
     #[command(flatten)]
     pub profile: ProfileOptions,
     #[command(flatten)]
-    pub output: DoctorOutputOptions,
+    pub output: FormatOptions,
     #[arg(long)]
     pub config: Option<PathBuf>,
     #[arg(long)]
@@ -153,7 +149,7 @@ pub enum Command {
         #[arg(long)]
         check_render: bool,
         #[command(flatten)]
-        options: CommonOptions,
+        output: FormatOptions,
     },
     Doctor {
         #[command(flatten)]

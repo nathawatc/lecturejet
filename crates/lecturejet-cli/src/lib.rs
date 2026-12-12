@@ -6,7 +6,7 @@ mod report;
 
 pub use args::{
     AnalysisOptions, Arguments, AudioChoice, Command, CommonOptions, Container, DoctorOptions,
-    DoctorOutputOptions, HardwarePolicy, OutputFormat, OutputOptions, ProfileOptions, ProgressMode,
+    FormatOptions, HardwarePolicy, OutputFormat, OutputOptions, ProfileOptions, ProgressMode,
     RenderOptions, VideoCodec,
 };
 pub use config::{
@@ -69,7 +69,6 @@ mod tests {
             output: OutputOptions {
                 format: OutputFormat::Text,
                 progress: ProgressMode::Off,
-                verbose: false,
             },
             config: None,
         };
@@ -106,7 +105,6 @@ mod tests {
             output: OutputOptions {
                 format: OutputFormat::Text,
                 progress: ProgressMode::Off,
-                verbose: false,
             },
             config: None,
         };
@@ -163,7 +161,6 @@ mod tests {
             output: OutputOptions {
                 format: OutputFormat::Text,
                 progress: ProgressMode::Off,
-                verbose: false,
             },
             config: None,
         };

@@ -41,7 +41,6 @@ pub struct ResolvedCommon {
     pub analysis: ResolvedAnalysis,
     pub format: OutputFormat,
     pub progress: ProgressMode,
-    pub verbose: bool,
 }
 #[derive(Clone, Debug)]
 pub struct ResolvedProfile {
@@ -66,7 +65,6 @@ pub struct ResolvedRender {
     pub non_interactive: bool,
     pub format: OutputFormat,
     pub progress: ProgressMode,
-    pub verbose: bool,
 }
 
 pub fn parse_config(input: &str) -> Result<ConfigFile, String> {
@@ -109,7 +107,6 @@ pub fn resolve_common(
         analysis,
         format: raw.output.format,
         progress: raw.output.progress,
-        verbose: raw.output.verbose,
     })
 }
 
@@ -148,7 +145,6 @@ pub fn resolve_render_for_output(
         non_interactive: raw.non_interactive,
         format: raw.output.format,
         progress: raw.output.progress,
-        verbose: raw.output.verbose,
     };
     validate_options(&options)?;
     Ok(options)
