@@ -160,3 +160,36 @@ fn doctor_probes_writable_output_dir_without_leaving_files() {
     assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0);
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[test]
+fn probe_accepts_relative_path_and_check_render_rejects_audio_only() {
+    let root = std::env::temp_dir().join(format!("lecturejet-cli-probe-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let wav = root.join("tone.wav");
+    write_wav(&wav);
+
+    let out = Command::new(env!("CARGO_BIN_EXE_lecturejet"))
+        .current_dir(&root)
+        .args(["probe", "tone.wav", "--format", "json"])
+        .output()
+        .expect("lecturejet binary should execute");
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr={}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        stdout.starts_with("{\"schema_version\":1,\"command\":\"probe\",\"status\":\"success\"")
+    );
+
+    let check = Command::new(env!("CARGO_BIN_EXE_lecturejet"))
+        .current_dir(&root)
+        .args(["probe", "tone.wav", "--check-render"])
+        .output()
+        .expect("lecturejet binary should execute");
+    assert_eq!(check.status.code(), Some(1));
+    let _ = std::fs::remove_dir_all(root);
+}

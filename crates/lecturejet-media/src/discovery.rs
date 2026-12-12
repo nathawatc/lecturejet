@@ -14,7 +14,9 @@ impl Runtime {
         if !metadata.is_file() {
             return Err(MediaError::NotRegularFile);
         }
-        let uri = gst::glib::filename_to_uri(path, None)
+        let absolute =
+            std::path::absolute(path).map_err(|e| MediaError::Discovery(e.to_string()))?;
+        let uri = gst::glib::filename_to_uri(&absolute, None)
             .map_err(|e| MediaError::Discovery(e.to_string()))?
             .to_string();
         self.discover_uri(uri)
