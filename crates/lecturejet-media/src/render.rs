@@ -213,6 +213,7 @@ impl Runtime {
         };
         let mut input_audio_eos = false;
         let mut input_video_eos = false;
+        let mut output_eos_seen = false;
         loop {
             if cancel.is_cancelled() {
                 stop_pair(&input, &output_graph.pipeline);
@@ -230,13 +231,17 @@ impl Runtime {
                         audio_offset,
                         &mut next_audio_sample,
                         &mut audio_samples,
-                    )?;
+                    )
+                    .map_err(|error| enrich_output_error(&output_graph.pipeline, error))?;
                     progressed = true;
                 } else if audio_sink.is_eos() {
                     input_audio_eos = true;
-                    audio_src
-                        .end_of_stream()
-                        .map_err(|e| MediaError::Pipeline(format!("audio EOS: {e:?}")))?;
+                    audio_src.end_of_stream().map_err(|e| {
+                        enrich_output_error(
+                            &output_graph.pipeline,
+                            MediaError::Pipeline(format!("audio EOS: {e:?}")),
+                        )
+                    })?;
                 }
             }
             if !input_video_eos {
@@ -259,7 +264,8 @@ impl Runtime {
                         audio_origin,
                         common_origin,
                         &mut video_frames,
-                    )?;
+                    )
+                    .map_err(|error| enrich_output_error(&output_graph.pipeline, error))?;
                     previous = VideoFrame {
                         buffer: buffer.copy(),
                         pts,
@@ -276,23 +282,34 @@ impl Runtime {
                         audio_origin,
                         common_origin,
                         &mut video_frames,
-                    )?;
-                    video_src
-                        .end_of_stream()
-                        .map_err(|e| MediaError::Pipeline(format!("video EOS: {e:?}")))?;
+                    )
+                    .map_err(|error| enrich_output_error(&output_graph.pipeline, error))?;
+                    video_src.end_of_stream().map_err(|e| {
+                        enrich_output_error(
+                            &output_graph.pipeline,
+                            MediaError::Pipeline(format!("video EOS: {e:?}")),
+                        )
+                    })?;
                 }
             }
             if progressed && let Some(progress) = progress.as_deref_mut() {
                 progress.render_progress(next_audio_sample, audio_samples, video_frames);
             }
+            match poll_bus(&output_graph.pipeline) {
+                Some(BusEvent::Error(error)) => return Err(MediaError::Pipeline(error)),
+                Some(BusEvent::Eos) => output_eos_seen = true,
+                None => {}
+            }
             if input_audio_eos && input_video_eos {
                 break;
             }
-            if !progressed && bus_error(&input).is_some() {
-                return Err(MediaError::Pipeline(bus_error(&input).unwrap()));
+            if !progressed && let Some(error) = bus_error(&input) {
+                return Err(MediaError::Pipeline(error));
             }
         }
-        wait_output_eos(&output_graph.pipeline, cancel)?;
+        if !output_eos_seen {
+            wait_output_eos(&output_graph.pipeline, cancel)?;
+        }
         stop_pair(&input, &output_graph.pipeline);
         output
             .sync_all()
@@ -774,14 +791,42 @@ fn wait_output_eos(pipeline: &gst::Pipeline, cancel: &CancelToken) -> Result<(),
     }
 }
 
+enum BusEvent {
+    Error(String),
+    Eos,
+}
+
+fn poll_bus(pipeline: &gst::Pipeline) -> Option<BusEvent> {
+    let bus = pipeline.bus()?;
+    while let Some(message) = bus.timed_pop(gst::ClockTime::ZERO) {
+        match message.view() {
+            gst::MessageView::Error(error) => {
+                return Some(BusEvent::Error(error.error().to_string()));
+            }
+            gst::MessageView::Eos(..) => return Some(BusEvent::Eos),
+            _ => {}
+        }
+    }
+    None
+}
+
 fn bus_error(pipeline: &gst::Pipeline) -> Option<String> {
-    pipeline
-        .bus()
-        .and_then(|bus| bus.timed_pop(gst::ClockTime::ZERO))
-        .and_then(|message| match message.view() {
-            gst::MessageView::Error(error) => Some(error.error().to_string()),
-            _ => None,
-        })
+    let bus = pipeline.bus()?;
+    while let Some(message) = bus.timed_pop(gst::ClockTime::ZERO) {
+        if let gst::MessageView::Error(error) = message.view() {
+            return Some(error.error().to_string());
+        }
+    }
+    None
+}
+
+fn enrich_output_error(pipeline: &gst::Pipeline, err: MediaError) -> MediaError {
+    if matches!(err, MediaError::Pipeline(_))
+        && let Some(bus_err) = bus_error(pipeline)
+    {
+        return MediaError::Pipeline(bus_err);
+    }
+    err
 }
 
 fn stop_pair(input: &gst::Pipeline, output: &gst::Pipeline) {
@@ -809,6 +854,23 @@ fn configure_va_device(element: &gst::Element, device: Option<&std::path::Path>)
 mod tests {
     use super::*;
     use lecturejet_core::{SampleIndex48k, SampleSpan};
+
+    #[test]
+    fn bus_error_drains_preceding_messages_and_returns_error() {
+        gst::init().unwrap();
+        let pipeline = gst::Pipeline::new();
+        let bus = pipeline.bus().unwrap();
+        let tag = gst::TagList::new();
+        bus.post(gst::message::Tag::new(tag)).unwrap();
+        bus.post(gst::message::Error::new(
+            gst::CoreError::Failed,
+            "simulated pipeline failure",
+        ))
+        .unwrap();
+        let err = bus_error(&pipeline).expect("error behind tag message must be found");
+        assert!(err.contains("simulated pipeline failure"), "got: {err}");
+        assert!(bus_error(&pipeline).is_none());
+    }
 
     #[test]
     fn mux_factory_matches_container_for_va_and_software_outputs() {
