@@ -588,13 +588,6 @@ fn render(
         lecturejet_cli::validate_options(&options)?;
     }
 
-    let _terminal_guard = if options.interactive {
-        Some(TerminalGuard::enter().map_err(|e| format!("interactive terminal unavailable: {e}"))?)
-    } else {
-        None
-    };
-    let mut progress = Progress::new(ui_progress_mode(options.progress, options.format));
-    progress.phase("discovery");
     if options.interactive
         && options.in_place
         && !lecturejet_ui::confirm(&format!("Replace {} atomically?", input.display()), false)
@@ -604,6 +597,13 @@ fn render(
             "cancelled: in-place replacement was not confirmed",
         ));
     }
+    let _terminal_guard = if options.interactive {
+        Some(TerminalGuard::enter().map_err(|e| format!("interactive terminal unavailable: {e}"))?)
+    } else {
+        None
+    };
+    let mut progress = Progress::new(ui_progress_mode(options.progress, options.format));
+    progress.phase("discovery");
     let destination = if options.in_place {
         input.to_owned()
     } else {

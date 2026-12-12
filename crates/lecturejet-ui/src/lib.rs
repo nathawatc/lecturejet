@@ -244,7 +244,7 @@ impl Progress {
 
 impl Drop for Progress {
     fn drop(&mut self) {
-        if !self.finished && self.tty_line_active {
+        if !self.finished && (self.tty_line_active || self.last_osc.is_some()) {
             self.fail();
         }
     }
