@@ -1,6 +1,8 @@
 #![doc = "The sole owner of GStreamer and native media integration."]
 
 use std::any::TypeId;
+#[cfg(unix)]
+use std::os::unix::fs::FileTypeExt;
 use std::path::Path;
 
 use gstreamer as gst;
@@ -12,6 +14,27 @@ use lecturejet_core::{SAMPLE_RATE, SampleIndex48k, SourceTime};
 mod render;
 pub use lecturejet_core::CancelToken;
 pub use render::{FinalizedMedia, RenderProfile, SoftwareOutput};
+
+/// Sorted DRM render nodes. Discovery is deliberately conservative: a node is only
+/// a candidate until a matching VA encoder factory accepts the negotiated graph.
+pub fn discover_vaapi_devices() -> Vec<std::path::PathBuf> {
+    let mut devices = std::fs::read_dir("/dev/dri")
+        .ok()
+        .into_iter()
+        .flat_map(|entries| entries.flatten())
+        .filter_map(|entry| {
+            let name = entry.file_name();
+            let name = name.to_str()?;
+            (name.starts_with("renderD")
+                && std::fs::symlink_metadata(entry.path())
+                    .map(|metadata| metadata.file_type().is_char_device())
+                    .unwrap_or(false))
+            .then_some(entry.path())
+        })
+        .collect::<Vec<_>>();
+    devices.sort();
+    devices
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AudioMode {
@@ -37,6 +60,8 @@ pub enum MediaError {
     TimestampDiscontinuity,
     NonFiniteSample,
     ArithmeticOverflow,
+    VaapiUnavailable,
+    VaapiDevice(String),
 }
 
 impl std::fmt::Display for MediaError {

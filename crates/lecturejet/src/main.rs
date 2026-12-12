@@ -6,13 +6,14 @@ use std::sync::{
 
 use lecturejet_app::{
     AnalysisJob, AudioMode, PreparedRender, PublicationDisposition, PublishMode, RenderProfile,
-    Runtime, SoftwareOutput,
+    Runtime, SoftwareOutput, discover_vaapi_devices,
 };
 use lecturejet_cli::{
     AnalysisReport, Arguments, Command, Diagnostic, OutputFormat, ProbeReport, RenderOptions,
     Report, validate_options,
 };
 use lecturejet_core::{CancelToken, CommitGate, SilencePolicy};
+use lecturejet_ui::{Progress, ProgressMode as UiProgressMode, TerminalGuard};
 
 fn main() {
     let _ = std::any::TypeId::of::<lecturejet_ui::ProgressMode>();
@@ -29,7 +30,11 @@ fn main() {
             Ok(())
         }
         Command::Analyze { input, options } => analyze(&input, options),
-        Command::Probe { input, options, .. } => probe(&input, options.format),
+        Command::Probe {
+            input,
+            options,
+            check_render,
+        } => probe(&input, options.format, check_render),
         Command::Doctor { .. } => doctor(),
         Command::Render {
             input,
@@ -75,12 +80,20 @@ fn render_policy(options: &RenderOptions) -> Result<SilencePolicy, String> {
     )
     .ok_or_else(|| "invalid analysis policy".into())
 }
-fn analyze(input: &Path, options: lecturejet_cli::CommonOptions) -> Result<(), String> {
+fn analyze(input: &Path, mut options: lecturejet_cli::CommonOptions) -> Result<(), String> {
     if let Some(path) = &options.config {
         let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
-        lecturejet_cli::parse_config(&text)?;
+        let config = lecturejet_cli::parse_config(&text)?;
+        lecturejet_cli::apply_config_common(&mut options, &config);
     }
+    let mut progress = Progress::new(match options.progress {
+        lecturejet_cli::ProgressMode::Auto => UiProgressMode::Auto,
+        lecturejet_cli::ProgressMode::Plain => UiProgressMode::Plain,
+        lecturejet_cli::ProgressMode::Off => UiProgressMode::Off,
+    });
+    progress.phase("discovery");
     let cancel = cancel_token();
+    progress.phase("analyze");
     let output = AnalysisJob::new(policy(&options)?)
         .analyze(input, AudioMode::Mono, &cancel)
         .map_err(|e| format!("analysis failed: {e:?}"))?;
@@ -117,11 +130,21 @@ fn analyze(input: &Path, options: lecturejet_cli::CommonOptions) -> Result<(), S
     }
     Ok(())
 }
-fn probe(input: &Path, format: OutputFormat) -> Result<(), String> {
+fn probe(input: &Path, format: OutputFormat, check_render: bool) -> Result<(), String> {
     let runtime = Runtime::initialize().map_err(|e| format!("media initialization failed: {e}"))?;
     let discovery = runtime
         .discover(input)
         .map_err(|e| format!("probe failed: {e}"))?;
+    if check_render {
+        let profile = RenderProfile {
+            output: SoftwareOutput::Mp4H264Aac,
+            audio: AudioMode::Mono,
+            vaapi_device: None,
+        };
+        runtime
+            .qualify_software(&discovery, profile)
+            .map_err(|error| format!("render qualification failed: {error}"))?;
+    }
     let report = Report {
         schema_version: 1,
         command: "probe",
@@ -181,18 +204,82 @@ fn doctor() -> Result<(), String> {
             }
         ));
     }
+    let va_nodes = discover_vaapi_devices();
+    checks.push(format!(
+        "VAAPI render nodes: {}",
+        if va_nodes.is_empty() {
+            "none".to_owned()
+        } else {
+            va_nodes
+                .iter()
+                .map(|path| path.display().to_string())
+                .collect::<Vec<_>>()
+                .join(", ")
+        }
+    ));
+    checks.push(format!(
+        "VA H.264 encoder: {}",
+        if runtime.factory_available("vah264enc") {
+            "available"
+        } else {
+            "missing"
+        }
+    ));
+    checks.push(format!(
+        "VA H.265 encoder: {}",
+        if runtime.factory_available("vah265enc") {
+            "available"
+        } else {
+            "missing"
+        }
+    ));
+    checks.push(format!(
+        "RNNoise: {}",
+        if runtime.factory_available("audiornnoise") {
+            "available"
+        } else {
+            "missing"
+        }
+    ));
+    checks.push(format!(
+        "staging directory: {}",
+        if std::env::temp_dir().is_dir() {
+            "ready"
+        } else {
+            "unavailable"
+        }
+    ));
     println!("GStreamer doctor\n{}", checks.join("\n"));
     Ok(())
 }
 fn render(
     input: &Path,
     explicit_output: Option<&Path>,
-    options: RenderOptions,
+    mut options: RenderOptions,
 ) -> Result<(), String> {
-    validate_options(&options)?;
     if let Some(path) = &options.config {
         let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
-        lecturejet_cli::parse_config(&text)?;
+        let config = lecturejet_cli::parse_config(&text)?;
+        lecturejet_cli::apply_config_render(&mut options, &config);
+    }
+    validate_options(&options)?;
+    let _terminal_guard = if options.interactive {
+        Some(TerminalGuard::enter().map_err(|e| format!("interactive terminal unavailable: {e}"))?)
+    } else {
+        None
+    };
+    let mut progress = Progress::new(match options.progress {
+        lecturejet_cli::ProgressMode::Auto => UiProgressMode::Auto,
+        lecturejet_cli::ProgressMode::Plain => UiProgressMode::Plain,
+        lecturejet_cli::ProgressMode::Off => UiProgressMode::Off,
+    });
+    progress.phase("discovery");
+    if options.interactive
+        && options.in_place
+        && !lecturejet_ui::confirm(&format!("Replace {} atomically?", input.display()), false)
+            .map_err(|e| e.to_string())?
+    {
+        return Err("cancelled: in-place replacement was not confirmed".into());
     }
     let destination = if options.in_place {
         input.to_owned()
@@ -210,6 +297,7 @@ fn render(
     } else {
         AudioMode::Mono
     };
+    progress.phase("analyze");
     let analysis = AnalysisJob::new(render_policy(&options)?)
         .analyze(input, audio, &cancel)
         .map_err(|e| format!("analysis failed: {e:?}"))?;
@@ -218,11 +306,48 @@ fn render(
         lecturejet_cli::Container::Mkv => SoftwareOutput::MkvH264Aac,
         lecturejet_cli::Container::Mp4 => SoftwareOutput::Mp4H264Aac,
     };
-    let profile = RenderProfile { output, audio };
-    if options.hardware == lecturejet_cli::HardwarePolicy::Require || options.vaapi_device.is_some()
-    {
-        return Err("the requested VAAPI route is not available in this build; use --hardware off or prefer".into());
-    }
+    let va_output = match (options.container, options.video_codec) {
+        (lecturejet_cli::Container::Mp4, lecturejet_cli::VideoCodec::Hevc)
+        | (lecturejet_cli::Container::Mkv, lecturejet_cli::VideoCodec::Hevc) => {
+            Some(SoftwareOutput::VaHevcAac)
+        }
+        (lecturejet_cli::Container::Mp4, lecturejet_cli::VideoCodec::Auto)
+        | (lecturejet_cli::Container::Mkv, lecturejet_cli::VideoCodec::Auto)
+        | (_, lecturejet_cli::VideoCodec::H264) => Some(SoftwareOutput::VaH264Aac),
+        _ => None,
+    };
+    let requested_va = options.hardware == lecturejet_cli::HardwarePolicy::Require
+        || options.vaapi_device.is_some();
+    let software_profile = RenderProfile {
+        output,
+        audio,
+        vaapi_device: None,
+    };
+    let profile = if let Some(candidate_output) = va_output {
+        let candidate = RenderProfile {
+            output: candidate_output,
+            audio,
+            vaapi_device: options.vaapi_device.clone(),
+        };
+        match Runtime::initialize()
+            .and_then(|runtime| runtime.qualify_software(&analysis.discovery, candidate))
+        {
+            Ok(profile) => profile,
+            Err(error)
+                if !requested_va
+                    && options.hardware == lecturejet_cli::HardwarePolicy::Prefer
+                    && options.video_codec != lecturejet_cli::VideoCodec::Hevc =>
+            {
+                eprintln!("lecturejet: VA route unavailable ({error}); using software fallback");
+                software_profile
+            }
+            Err(error) => return Err(format!("VAAPI qualification failed: {error}")),
+        }
+    } else if requested_va {
+        return Err("VAAPI is not available for the selected container/codec".into());
+    } else {
+        software_profile
+    };
     let prepared = PreparedRender::prepare(input, &analysis.plan, profile)
         .map_err(|e| format!("render preparation failed: {e:?}"))?;
     let mode = if options.in_place || options.force {
@@ -230,9 +355,11 @@ fn render(
     } else {
         PublishMode::NoReplace
     };
+    progress.phase("render");
     let outcome = prepared
         .render_and_publish_with_mode(&destination, mode, &cancel, &CommitGate::new())
         .map_err(|e| format!("render failed: {e:?}"))?;
+    progress.phase("publish");
     if options.format == OutputFormat::Json {
         let report = Report {
             schema_version: 1,

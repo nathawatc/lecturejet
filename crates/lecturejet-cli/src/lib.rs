@@ -103,6 +103,8 @@ pub struct CommonOptions {
     #[command(flatten)]
     pub analysis: AnalysisOptions,
     #[arg(long, value_enum, default_value_t)]
+    pub progress: ProgressMode,
+    #[arg(long, value_enum, default_value_t)]
     pub format: OutputFormat,
     #[arg(long)]
     pub config: Option<PathBuf>,
@@ -151,6 +153,7 @@ pub struct Arguments {
 }
 
 #[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ConfigFile {
     pub version: u8,
     #[serde(default)]
@@ -159,6 +162,7 @@ pub struct ConfigFile {
     pub render: ConfigRender,
 }
 #[derive(Clone, Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ConfigAnalysis {
     pub threshold_dbfs: Option<f32>,
     pub min_silence_ms: Option<u64>,
@@ -166,6 +170,7 @@ pub struct ConfigAnalysis {
     pub rnnoise: Option<bool>,
 }
 #[derive(Clone, Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ConfigRender {
     pub audio: Option<AudioChoice>,
     pub container: Option<Container>,
@@ -225,7 +230,57 @@ pub fn encode_report<T: Serialize>(report: &Report<T>) -> Result<String, serde_j
 pub fn completion_shell() -> Shell {
     Shell::Bash
 }
+pub fn apply_config_analysis(options: &mut AnalysisOptions, config: &ConfigFile) {
+    if let Some(value) = config.analysis.threshold_dbfs {
+        options.threshold = value;
+    }
+    if let Some(value) = config.analysis.min_silence_ms {
+        options.min_silence = value;
+    }
+    if let Some(value) = config.analysis.margin_ms {
+        options.margin = value;
+    }
+    if let Some(value) = config.analysis.rnnoise {
+        options.rnnoise = value;
+    }
+}
+
+pub fn apply_config_common(options: &mut CommonOptions, config: &ConfigFile) {
+    apply_config_analysis(&mut options.analysis, config);
+}
+
+pub fn apply_config_render(options: &mut RenderOptions, config: &ConfigFile) {
+    apply_config_analysis(&mut options.analysis, config);
+    if let Some(value) = config.render.audio {
+        options.audio = value;
+    }
+    if let Some(value) = config.render.container {
+        options.container = value;
+    }
+    if let Some(value) = config.render.video_codec {
+        options.video_codec = value;
+    }
+    if let Some(value) = config.render.hardware {
+        options.hardware = value;
+    }
+    if let Some(value) = &config.render.threads {
+        options.threads = value.clone();
+    }
+    if let Some(value) = &config.render.hevc_tag {
+        options.hevc_tag = value.clone();
+    }
+    if let Some(value) = &config.render.vaapi_device {
+        options.vaapi_device = Some(value.clone());
+    }
+}
+
 pub fn validate_options(options: &RenderOptions) -> Result<(), String> {
+    if options.format == OutputFormat::Json && options.interactive {
+        return Err("--interactive cannot be combined with --format json".into());
+    }
+    if !options.hevc_tag.is_empty() && options.hevc_tag != "hev1" && options.hevc_tag != "hvc1" {
+        return Err("HEVC tag must be hev1 or hvc1".into());
+    }
     if options.in_place && options.force {
         return Err("--in-place and --force are mutually exclusive".into());
     }

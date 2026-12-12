@@ -8,7 +8,9 @@ use lecturejet_analysis::{AnalysisError, AnalysisResult, Detector, PcmSpan};
 use lecturejet_core::{
     CancelToken, CommitGate, EditPlan, SampleIndex48k, SampleSpan, SilencePolicy,
 };
-pub use lecturejet_media::{AudioMode, RenderProfile, Runtime, SoftwareOutput};
+pub use lecturejet_media::{
+    AudioMode, RenderProfile, Runtime, SoftwareOutput, discover_vaapi_devices,
+};
 use lecturejet_media::{CancelToken as MediaCancelToken, MediaError, PcmConsumer};
 use lecturejet_publication::{
     OpenedInput, PreparedDestination, PublicationError, PublicationOutcome,
@@ -188,6 +190,7 @@ mod render_tests {
             RenderProfile {
                 output: SoftwareOutput::WebmVp8Opus,
                 audio: AudioMode::Mono,
+                vaapi_device: None,
             },
             &cancel,
             &CommitGate::new(),

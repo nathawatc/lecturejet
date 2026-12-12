@@ -1,5 +1,6 @@
 use std::fs::File;
 use std::os::fd::AsRawFd;
+use std::path::PathBuf;
 
 use gstreamer as gst;
 use gstreamer::prelude::*;
@@ -8,6 +9,7 @@ use lecturejet_core::{EditPlan, SAMPLE_RATE, SampleIndex48k};
 
 use crate::{
     AudioMode, CancelToken, Discovery, MediaError, PresentationOffset, Runtime, TimestampMapper,
+    discover_vaapi_devices,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -15,12 +17,18 @@ pub enum SoftwareOutput {
     WebmVp8Opus,
     Mp4H264Aac,
     MkvH264Aac,
+    /// Modern GStreamer VA H.264 encoder. Memory provenance is reported as unknown
+    /// unless the selected encoder accepts the negotiated VA allocator.
+    VaH264Aac,
+    /// Modern GStreamer VA HEVC encoder.
+    VaHevcAac,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RenderProfile {
     pub output: SoftwareOutput,
     pub audio: AudioMode,
+    pub vaapi_device: Option<PathBuf>,
 }
 
 #[derive(Debug)]
@@ -57,9 +65,34 @@ impl Runtime {
         let required: &[&str] = match profile.output {
             SoftwareOutput::WebmVp8Opus => &["vp8enc", "opusenc", "webmmux"],
             SoftwareOutput::Mp4H264Aac | SoftwareOutput::MkvH264Aac => {
-                &["openh264enc", "h264parse", "faac", "aacparse", "mp4mux"]
+                &["openh264enc", "h264parse", "faac", "aacparse"]
             }
+            SoftwareOutput::VaH264Aac => &["vah264enc", "h264parse", "faac", "aacparse"],
+            SoftwareOutput::VaHevcAac => &["vah265enc", "h265parse", "faac", "aacparse"],
         };
+        let mux = match profile.output {
+            SoftwareOutput::WebmVp8Opus => "webmmux",
+            SoftwareOutput::MkvH264Aac | SoftwareOutput::VaHevcAac => "matroskamux",
+            SoftwareOutput::Mp4H264Aac | SoftwareOutput::VaH264Aac => "mp4mux",
+        };
+        if gst::ElementFactory::find(mux).is_none() {
+            return Err(MediaError::MissingPlugin(mux.into()));
+        }
+        if matches!(
+            profile.output,
+            SoftwareOutput::VaH264Aac | SoftwareOutput::VaHevcAac
+        ) {
+            if let Some(device) = &profile.vaapi_device {
+                let valid = discover_vaapi_devices()
+                    .iter()
+                    .any(|candidate| candidate == device);
+                if !valid {
+                    return Err(MediaError::VaapiDevice(device.display().to_string()));
+                }
+            } else if discover_vaapi_devices().is_empty() {
+                return Err(MediaError::VaapiUnavailable);
+            }
+        }
         for factory in required {
             if gst::ElementFactory::find(factory).is_none() {
                 return Err(MediaError::MissingPlugin((*factory).into()));
@@ -319,6 +352,25 @@ fn build_output(
             make_element("openh264enc")?,
             Some(make_element("h264parse")?),
             make_element(if output == SoftwareOutput::Mp4H264Aac {
+                "mp4mux"
+            } else {
+                "matroskamux"
+            })?,
+        ),
+        SoftwareOutput::VaH264Aac | SoftwareOutput::VaHevcAac => (
+            make_element("faac")?,
+            Some(make_element("aacparse")?),
+            make_element(if output == SoftwareOutput::VaH264Aac {
+                "vah264enc"
+            } else {
+                "vah265enc"
+            })?,
+            Some(make_element(if output == SoftwareOutput::VaH264Aac {
+                "h264parse"
+            } else {
+                "h265parse"
+            })?),
+            make_element(if output == SoftwareOutput::VaH264Aac {
                 "mp4mux"
             } else {
                 "matroskamux"
@@ -733,6 +785,7 @@ mod tests {
             RenderProfile {
                 output: SoftwareOutput::WebmVp8Opus,
                 audio: AudioMode::Mono,
+                vaapi_device: None,
             },
             file,
             &CancelToken::new(),
@@ -757,6 +810,7 @@ mod tests {
                     RenderProfile {
                         output: SoftwareOutput::Mp4H264Aac,
                         audio: AudioMode::Mono,
+                        vaapi_device: None,
                     },
                     mp4_file,
                     &CancelToken::new(),
