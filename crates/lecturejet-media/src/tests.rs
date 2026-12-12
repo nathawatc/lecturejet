@@ -99,6 +99,37 @@ fn real_wav_discovery_and_bounded_scan_preserve_sample_identity() {
 }
 
 #[test]
+fn contiguous_container_pts_jitter_snaps_without_breaking_real_discontinuities() {
+    use crate::audio::align_audio_sample_start;
+
+    // Matroska 1 ms quantization on 1024-sample AAC frames (21.333 ms -> 21 ms = 1008 samples).
+    assert_eq!(
+        align_audio_sample_start(Some(1_008), 1_024, false),
+        Ok(1_024)
+    );
+    assert_eq!(
+        align_audio_sample_start(Some(1_040), 1_024, false),
+        Ok(1_024)
+    );
+    // Real forward gap beyond jitter tolerance is preserved.
+    assert_eq!(
+        align_audio_sample_start(Some(1_500), 1_024, false),
+        Ok(1_500)
+    );
+    // Real backward jump beyond jitter tolerance or on DISCONT is rejected.
+    assert_eq!(
+        align_audio_sample_start(Some(500), 1_024, false),
+        Err(MediaError::TimestampDiscontinuity)
+    );
+    assert_eq!(
+        align_audio_sample_start(Some(1_008), 1_024, true),
+        Err(MediaError::TimestampDiscontinuity)
+    );
+    // Missing intermediate PTS stays contiguous.
+    assert_eq!(align_audio_sample_start(None, 1_024, true), Ok(1_024));
+}
+
+#[test]
 fn normalized_gap_is_reported_without_joining_sample_runs() {
     gst::init().unwrap();
     let pipeline = gst::Pipeline::new();

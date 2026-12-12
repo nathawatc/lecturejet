@@ -504,18 +504,16 @@ fn push_audio_sample(
     let buffer = sample
         .buffer()
         .ok_or_else(|| MediaError::Pipeline("audio buffer".into()))?;
-    let start = match buffer.pts() {
-        Some(pts) => {
-            let mapped = mapper
+    let mapped = buffer
+        .pts()
+        .map(|pts| {
+            mapper
                 .sample_index(pts.nseconds() as i128)
-                .ok_or(MediaError::TimestampDiscontinuity)?;
-            if mapped < *next_sample {
-                return Err(MediaError::TimestampDiscontinuity);
-            }
-            mapped
-        }
-        None => *next_sample,
-    };
+                .ok_or(MediaError::TimestampDiscontinuity)
+        })
+        .transpose()?;
+    let discont = *next_sample > 0 && buffer.flags().contains(gst::BufferFlags::DISCONT);
+    let start = crate::audio::align_audio_sample_start(mapped, *next_sample, discont)?;
     let map = buffer
         .map_readable()
         .map_err(|_| MediaError::Pipeline("audio map".into()))?;

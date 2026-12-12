@@ -136,10 +136,15 @@ fn qualified_audio_containers_bind_and_scan_selected_stream() {
     }
     let dir = std::env::temp_dir().join(format!("lecturejet-media-qual-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let cases = [("mp4", "aac"), ("mkv", "libopus"), ("ts", "aac")];
+    let cases = [
+        ("mp4", "aac"),
+        ("mkv", "aac"),
+        ("mkv", "libopus"),
+        ("ts", "aac"),
+    ];
     let runtime = Runtime::initialize().unwrap();
-    for (extension, codec) in cases {
-        let path = fixture(&dir, extension, codec);
+    for (index, (extension, codec)) in cases.into_iter().enumerate() {
+        let path = fixture(&dir, &format!("{index}.{extension}"), codec);
         let discovery = runtime.discover(&path).unwrap();
         let repeat = runtime.discover(&path).unwrap();
         assert_eq!(

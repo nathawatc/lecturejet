@@ -157,6 +157,27 @@ fn build_audio_pipeline(
         .map_err(|_| MediaError::Pipeline("audio sink has wrong type".into()))?;
     Ok((pipeline, appsink))
 }
+/// Maximum PTS quantization jitter (2 ms at 48 kHz) tolerated on contiguous
+/// (non-DISCONT) audio buffers from millisecond-quantized containers like Matroska.
+const CONTIGUOUS_PTS_JITTER_SAMPLES: u64 = 96;
+
+pub(crate) fn align_audio_sample_start(
+    mapped: Option<u64>,
+    next: u64,
+    discont: bool,
+) -> Result<u64, MediaError> {
+    let Some(mapped) = mapped else {
+        return Ok(next);
+    };
+    if !discont && mapped.abs_diff(next) <= CONTIGUOUS_PTS_JITTER_SAMPLES {
+        return Ok(next);
+    }
+    if mapped < next {
+        return Err(MediaError::TimestampDiscontinuity);
+    }
+    Ok(mapped)
+}
+
 pub(crate) fn scan_samples<C: PcmConsumer>(
     pipeline: &gst::Pipeline,
     sink: &gst_app::AppSink,
@@ -203,14 +224,11 @@ pub(crate) fn scan_samples<C: PcmConsumer>(
                         .ok_or(MediaError::TimestampDiscontinuity)
                 })
                 .transpose()?;
-            let start = relative_nanos
-                .map(|nanos| {
-                    ((nanos as u128 * SAMPLE_RATE as u128 + 500_000_000) / 1_000_000_000) as u64
-                })
-                .unwrap_or(next);
-            if start < next {
-                return Err(MediaError::TimestampDiscontinuity);
-            }
+            let mapped = relative_nanos.map(|nanos| {
+                ((nanos as u128 * SAMPLE_RATE as u128 + 500_000_000) / 1_000_000_000) as u64
+            });
+            let buffer_discont = buffers > 0 && buffer.flags().contains(gst::BufferFlags::DISCONT);
+            let start = align_audio_sample_start(mapped, next, buffer_discont)?;
             let discont = buffer.flags().contains(gst::BufferFlags::DISCONT) || start > next;
             let chunk = AudioChunk {
                 start: SampleIndex48k::new(start),
