@@ -599,9 +599,7 @@ version = "0.1.0"
 dependencies = [
  "gstreamer",
  "gstreamer-app",
- "gstreamer-audio",
  "gstreamer-pbutils",
- "gstreamer-video",
  "lecturejet-core",
 ]
 
@@ -618,7 +616,6 @@ name = "lecturejet-ui"
 version = "0.1.0"
 dependencies = [
  "crossterm",
- "lecturejet-core",
 ]
 
 [[package]]

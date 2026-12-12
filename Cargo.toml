@@ -35,8 +35,6 @@ signal-hook = "0.3"
 rustix = { version = "1", default-features = false, features = ["fs"] }
 gstreamer = { version = "0.25", package = "gstreamer" }
 gstreamer-app = { version = "0.25", package = "gstreamer-app" }
-gstreamer-audio = { version = "0.25", package = "gstreamer-audio" }
-gstreamer-video = { version = "0.25", package = "gstreamer-video" }
 gstreamer-pbutils = { version = "0.25", package = "gstreamer-pbutils" }
 
 

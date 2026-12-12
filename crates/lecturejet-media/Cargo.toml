@@ -9,8 +9,6 @@ license.workspace = true
 lecturejet-core.workspace = true
 gstreamer.workspace = true
 gstreamer-app.workspace = true
-gstreamer-audio.workspace = true
-gstreamer-video.workspace = true
 gstreamer-pbutils.workspace = true
 
 

@@ -14,8 +14,6 @@ EXPECTED = {
         "lecturejet-core",
         "gstreamer",
         "gstreamer-app",
-        "gstreamer-audio",
-        "gstreamer-video",
         "gstreamer-pbutils",
     },
     "lecturejet-publication": {"lecturejet-core", "rustix"},
@@ -32,7 +30,7 @@ EXPECTED = {
         "serde_json",
         "toml",
     },
-    "lecturejet-ui": {"lecturejet-core", "crossterm"},
+    "lecturejet-ui": {"crossterm"},
     "lecturejet": {
         "lecturejet-core",
         "lecturejet-cli",
