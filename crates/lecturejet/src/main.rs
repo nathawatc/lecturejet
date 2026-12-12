@@ -125,6 +125,7 @@ struct WorkflowProgress<'a> {
     progress: &'a mut Progress,
     analyze_total: Option<u64>,
     render_total: Option<u64>,
+    render_stage: &'static str,
     render_workflow: bool,
     cut_ends: Vec<u64>,
     stage_start: std::time::Instant,
@@ -140,6 +141,7 @@ impl<'a> WorkflowProgress<'a> {
             progress,
             analyze_total: None,
             render_total: None,
+            render_stage: "render",
             render_workflow: false,
             cut_ends: Vec::new(),
             stage_start: now,
@@ -155,6 +157,7 @@ impl<'a> WorkflowProgress<'a> {
             progress,
             analyze_total: None,
             render_total: None,
+            render_stage: "render",
             render_workflow: true,
             cut_ends: Vec::new(),
             stage_start: now,
@@ -164,8 +167,9 @@ impl<'a> WorkflowProgress<'a> {
         }
     }
 
-    fn start_render_stage(&mut self, total_samples: u64, cut_ends: Vec<u64>) {
+    fn start_render_stage(&mut self, stage: &'static str, total_samples: u64, cut_ends: Vec<u64>) {
         let now = std::time::Instant::now();
+        self.render_stage = stage;
         self.render_total = (total_samples > 0).then_some(total_samples);
         self.cut_ends = cut_ends;
         self.stage_start = now;
@@ -262,8 +266,13 @@ impl ProgressSink for WorkflowProgress<'_> {
             "{speed:.1}x speed • {} / ETA {eta} • {cuts_detail}",
             format_hms(elapsed.as_secs())
         );
-        self.progress
-            .dashboard_with_osc("render", source_samples, self.render_total, &detail, osc);
+        self.progress.dashboard_with_osc(
+            self.render_stage,
+            source_samples,
+            self.render_total,
+            &detail,
+            osc,
+        );
     }
 }
 
@@ -705,11 +714,10 @@ fn render(
         cuts: cut_ends.len(),
         all_silent: analysis.result.all_silent(),
     };
-    let export_route = describe_export_route(&profile);
+    let render_stage = render_stage_label(&profile);
     if options.format == OutputFormat::Text {
         progress.clear_line();
         print_analysis_summary(&summary);
-        eprintln!("lecturejet: export route: {export_route}");
     }
     let prepared = PreparedRender::from_analysis(analysis, profile)
         .map_err(|e| format!("render preparation failed: {e:?}"))?;
@@ -719,7 +727,7 @@ fn render(
         format!("0/{} cuts", cut_ends.len())
     };
     progress.dashboard_with_osc(
-        "render",
+        render_stage,
         0,
         Some(source_end),
         &format!("0.0x speed • 00:00:00 / ETA --:--:-- • {initial_cuts}"),
@@ -727,7 +735,7 @@ fn render(
     );
     let outcome = {
         let mut sink = WorkflowProgress::for_render(&mut progress);
-        sink.start_render_stage(source_end, cut_ends);
+        sink.start_render_stage(render_stage, source_end, cut_ends);
         prepared
             .render_and_publish_with_progress(
                 &destination,
@@ -784,33 +792,13 @@ fn select(prompt: &str, options: &[&str], default: usize) -> Result<usize, CliEr
     })
 }
 
-fn describe_export_route(profile: &RenderProfile) -> String {
-    let va_node = profile
-        .vaapi_device
-        .as_ref()
-        .map(|path| path.display().to_string())
-        .or_else(|| {
-            discover_vaapi_devices()
-                .into_iter()
-                .next()
-                .map(|path| path.display().to_string())
-        })
-        .unwrap_or_else(|| "default VA node".to_owned());
-    let (container, codec, hardware) = match profile.output {
-        SoftwareOutput::VaHevcAac => ("mp4", "hevc", format!("VAAPI ({va_node})")),
-        SoftwareOutput::VaMkvHevcAac => ("mkv", "hevc", format!("VAAPI ({va_node})")),
-        SoftwareOutput::VaH264Aac => ("mp4", "h264", format!("VAAPI ({va_node})")),
-        SoftwareOutput::VaMkvH264Aac => ("mkv", "h264", format!("VAAPI ({va_node})")),
-        SoftwareOutput::Mp4H264Aac => ("mp4", "h264", "software".to_owned()),
-        SoftwareOutput::MkvH264Aac => ("mkv", "h264", "software".to_owned()),
-        SoftwareOutput::WebmVp8Opus => ("webm", "vp8", "software".to_owned()),
-    };
-    let rnnoise = if profile.audio == AudioMode::DenoisedMono {
-        "RNNoise on"
-    } else {
-        "RNNoise off"
-    };
-    format!("{container} • {codec} • {hardware} • {rnnoise}")
+fn render_stage_label(profile: &RenderProfile) -> &'static str {
+    match profile.output {
+        SoftwareOutput::VaHevcAac | SoftwareOutput::VaMkvHevcAac => "render (hevc)",
+        SoftwareOutput::VaH264Aac | SoftwareOutput::VaMkvH264Aac => "render (h264)",
+        SoftwareOutput::Mp4H264Aac | SoftwareOutput::MkvH264Aac => "render (h264 sw)",
+        SoftwareOutput::WebmVp8Opus => "render (vp8 sw)",
+    }
 }
 
 fn wizard(options: &mut ResolvedRender) -> Result<(), CliError> {
