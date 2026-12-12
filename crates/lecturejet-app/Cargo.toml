@@ -11,5 +11,9 @@ lecturejet-analysis.workspace = true
 lecturejet-media.workspace = true
 lecturejet-publication.workspace = true
 
+[[bench]]
+name = "audio_analysis"
+harness = false
+
 [lints]
 workspace = true
