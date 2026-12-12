@@ -4,8 +4,9 @@ use lecturejet_core::{SAMPLE_RATE, SampleIndex48k, SourceTime};
 #[cfg(unix)]
 use std::os::unix::fs::FileTypeExt;
 
-/// Sorted DRM render nodes. Discovery is deliberately conservative: a node is only
-/// a candidate until a matching VA encoder factory accepts the negotiated graph.
+/// Sorted accessible DRM render nodes. Discovery checks that each node is a character
+/// device that the current process can open read/write, so restricted nodes do not
+/// trigger broken VA routes under `--hardware prefer`.
 pub fn discover_vaapi_devices() -> Vec<std::path::PathBuf> {
     let mut devices = std::fs::read_dir("/dev/dri")
         .ok()
@@ -14,11 +15,17 @@ pub fn discover_vaapi_devices() -> Vec<std::path::PathBuf> {
         .filter_map(|entry| {
             let name = entry.file_name();
             let name = name.to_str()?;
+            let path = entry.path();
             (name.starts_with("renderD")
-                && std::fs::symlink_metadata(entry.path())
+                && std::fs::symlink_metadata(&path)
                     .map(|metadata| metadata.file_type().is_char_device())
-                    .unwrap_or(false))
-            .then_some(entry.path())
+                    .unwrap_or(false)
+                && std::fs::OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .open(&path)
+                    .is_ok())
+            .then_some(path)
         })
         .collect::<Vec<_>>();
     devices.sort();
