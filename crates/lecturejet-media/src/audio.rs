@@ -61,6 +61,13 @@ fn build_audio_pipeline(
         .ok_or_else(|| MediaError::Pipeline("playbin AUDIO flag is unavailable".into()))?
         .to_value(&flags_class);
     playbin.set_property("flags", &audio_flag);
+    let video_sink = gst::ElementFactory::make("fakesink")
+        .name("lecturejet-audio-video-sink")
+        .property("async", false)
+        .property("sync", false)
+        .property("enable-last-sample", false)
+        .build()
+        .map_err(|e| MediaError::Pipeline(e.to_string()))?;
     let filter = gst::Bin::new();
     let convert = gst::ElementFactory::make("audioconvert")
         .build()
@@ -136,6 +143,7 @@ fn build_audio_pipeline(
         .map_err(|e| MediaError::Pipeline(e.to_string()))?;
     playbin.set_property("audio-filter", &filter);
     playbin.set_property("audio-sink", &sink);
+    playbin.set_property("video-sink", &video_sink);
     pipeline
         .add(&playbin)
         .map_err(|e| MediaError::Pipeline(e.to_string()))?;
