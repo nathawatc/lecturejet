@@ -9,19 +9,16 @@ use lecturejet_app::{
     Runtime, SoftwareOutput, discover_vaapi_devices,
 };
 use lecturejet_cli::{
-    AnalysisReport, Arguments, Command, Diagnostic, OutputFormat, ProbeReport, RenderOptions,
-    Report, validate_options,
+    AnalysisReport, Arguments, Command, Diagnostic, OutputFormat, ProbeReport, Report,
+    ResolvedAnalysis, ResolvedRender,
 };
 use lecturejet_core::{CancelToken, CommitGate, SilencePolicy};
 use lecturejet_ui::{Progress, ProgressMode as UiProgressMode, TerminalGuard};
 
 fn main() {
-    let _ = std::any::TypeId::of::<lecturejet_ui::ProgressMode>();
     let arguments = Arguments::parse();
     let Some(command) = arguments.command else {
-        println!(
-            "lecturejet render INPUT [OUTPUT] [OPTIONS]\nlecturejet analyze INPUT [OPTIONS]\nlecturejet probe INPUT [OPTIONS]\nlecturejet doctor\nlecturejet completions SHELL"
-        );
+        print!("{}", lecturejet_cli::root_help());
         return;
     };
     let status = match command {
@@ -34,7 +31,7 @@ fn main() {
             input,
             options,
             check_render,
-        } => probe(&input, options.format, check_render),
+        } => probe(&input, options.output.format, check_render),
         Command::Doctor { .. } => doctor(),
         Command::Render {
             input,
@@ -65,28 +62,21 @@ fn cancel_token() -> CancelToken {
     cancel
 }
 
-fn policy(options: &lecturejet_cli::CommonOptions) -> Result<SilencePolicy, String> {
-    SilencePolicy::new(
-        options.analysis.threshold,
-        options.analysis.min_silence,
-        options.analysis.margin,
-    )
-    .ok_or_else(|| "invalid analysis policy".into())
+fn policy(options: ResolvedAnalysis) -> Result<SilencePolicy, String> {
+    SilencePolicy::new(options.threshold, options.min_silence, options.margin)
+        .ok_or_else(|| "invalid analysis policy".into())
 }
-fn render_policy(options: &RenderOptions) -> Result<SilencePolicy, String> {
-    SilencePolicy::new(
-        options.analysis.threshold,
-        options.analysis.min_silence,
-        options.analysis.margin,
-    )
-    .ok_or_else(|| "invalid analysis policy".into())
-}
-fn analyze(input: &Path, mut options: lecturejet_cli::CommonOptions) -> Result<(), String> {
-    if let Some(path) = &options.config {
-        let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
-        let config = lecturejet_cli::parse_config(&text)?;
-        lecturejet_cli::apply_config_common(&mut options, &config);
-    }
+fn analyze(input: &Path, options: lecturejet_cli::CommonOptions) -> Result<(), String> {
+    let config = options
+        .config
+        .as_deref()
+        .map(|path| {
+            std::fs::read_to_string(path)
+                .map_err(|error| error.to_string())
+                .and_then(|text| lecturejet_cli::parse_config(&text))
+        })
+        .transpose()?;
+    let options = lecturejet_cli::resolve_common(options, config.as_ref());
     let mut progress = Progress::new(match options.progress {
         lecturejet_cli::ProgressMode::Auto => UiProgressMode::Auto,
         lecturejet_cli::ProgressMode::Plain => UiProgressMode::Plain,
@@ -95,7 +85,7 @@ fn analyze(input: &Path, mut options: lecturejet_cli::CommonOptions) -> Result<(
     progress.phase("discovery");
     let cancel = cancel_token();
     progress.phase("analyze");
-    let output = AnalysisJob::new(policy(&options)?)
+    let output = AnalysisJob::new(policy(options.analysis)?)
         .analyze(input, AudioMode::Mono, &cancel)
         .map_err(|e| format!("analysis failed: {e:?}"))?;
     let observed = output
@@ -256,20 +246,25 @@ fn doctor() -> Result<(), String> {
 fn render(
     input: &Path,
     explicit_output: Option<&Path>,
-    mut options: RenderOptions,
+    options: lecturejet_cli::RenderOptions,
 ) -> Result<(), String> {
-    if let Some(path) = &options.config {
-        let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
-        let config = lecturejet_cli::parse_config(&text)?;
-        lecturejet_cli::apply_config_render(&mut options, &config);
-    }
+    let config = options
+        .config
+        .as_deref()
+        .map(|path| {
+            std::fs::read_to_string(path)
+                .map_err(|error| error.to_string())
+                .and_then(|text| lecturejet_cli::parse_config(&text))
+        })
+        .transpose()?;
+    let mut options = lecturejet_cli::resolve_render(options, config.as_ref())?;
     if !options.interactive && !options.non_interactive && lecturejet_ui::terminals_usable() {
         options.interactive = true;
     }
     if options.interactive {
         wizard(&mut options)?;
     }
-    validate_options(&options)?;
+
     let _terminal_guard = if options.interactive {
         Some(TerminalGuard::enter().map_err(|e| format!("interactive terminal unavailable: {e}"))?)
     } else {
@@ -305,7 +300,7 @@ fn render(
         AudioMode::Mono
     };
     progress.phase("analyze");
-    let analysis = AnalysisJob::new(render_policy(&options)?)
+    let analysis = AnalysisJob::new(policy(options.analysis)?)
         .analyze(input, audio, &cancel)
         .map_err(|e| format!("analysis failed: {e:?}"))?;
     let output = match options.container {
@@ -413,7 +408,7 @@ fn ask_confirm(prompt: &str, default: bool) -> Result<bool, String> {
     lecturejet_ui::confirm(prompt, default).map_err(|error| error.to_string())
 }
 
-fn wizard(options: &mut RenderOptions) -> Result<(), String> {
+fn wizard(options: &mut ResolvedRender) -> Result<(), String> {
     eprintln!("lecturejet interactive wizard (Enter keeps the shown default)");
     let container = ask(
         "Container (mp4/mkv/webm)",

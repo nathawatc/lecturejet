@@ -6,7 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
-lecturejet-core.workspace = true
+
 clap.workspace = true
 clap_complete.workspace = true
 serde.workspace = true

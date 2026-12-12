@@ -17,7 +17,6 @@ EXPECTED = {
         "gstreamer-audio",
         "gstreamer-video",
         "gstreamer-pbutils",
-        "gstreamer-allocators",
     },
     "lecturejet-publication": {"lecturejet-core", "rustix"},
     "lecturejet-app": {
@@ -27,7 +26,6 @@ EXPECTED = {
         "lecturejet-publication",
     },
     "lecturejet-cli": {
-        "lecturejet-core",
         "clap",
         "clap_complete",
         "serde",
@@ -81,14 +79,21 @@ def metadata_graph() -> tuple[dict[str, set[str]], dict[str, set[str]]]:
     names = {package_id: package["name"] for package_id, package in packages.items()}
     workspace = {package_id for package_id in metadata["workspace_members"]}
     edges: dict[str, set[str]] = {}
+    workspace_names = {packages[package_id]["name"] for package_id in workspace}
+    expected_names = set(EXPECTED)
+    if workspace_names != expected_names:
+        missing = sorted(expected_names - workspace_names)
+        extra = sorted(workspace_names - expected_names)
+        raise AssertionError(
+            f"workspace membership mismatch: missing={missing}, extra={extra}"
+        )
     for package_id in workspace:
         package = packages[package_id]
-        deps = {
-            dependency["name"]
-            for dependency in package["dependencies"]
-            if dependency["kind"] is None
+        # Cargo metadata includes normal, dev, build, optional, and target-specific
+        # declarations here; all direct edges are architectural edges.
+        edges[package["name"]] = {
+            dependency["name"] for dependency in package["dependencies"]
         }
-        edges[package["name"]] = deps
     resolved = {node["id"]: node for node in metadata["resolve"]["nodes"]}
 
     def descendants(package_id: str, seen: set[str]) -> set[str]:

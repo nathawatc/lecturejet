@@ -12,7 +12,7 @@ gstreamer-app.workspace = true
 gstreamer-audio.workspace = true
 gstreamer-video.workspace = true
 gstreamer-pbutils.workspace = true
-gstreamer-allocators.workspace = true
+
 
 [lints]
 workspace = true

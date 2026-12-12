@@ -1,13 +1,10 @@
 #![doc = "Workflow composition root for application operations."]
 #![allow(unused_crate_dependencies)]
 
-use std::any::TypeId;
 use std::path::Path;
 
 use lecturejet_analysis::{AnalysisError, AnalysisResult, Detector, PcmSpan};
-use lecturejet_core::{
-    CancelToken, CommitGate, EditPlan, SampleIndex48k, SampleSpan, SilencePolicy,
-};
+use lecturejet_core::{CancelToken, CommitGate, EditPlan, SampleSpan, SilencePolicy};
 pub use lecturejet_media::{
     AudioMode, RenderProfile, Runtime, SoftwareOutput, discover_vaapi_devices,
 };
@@ -16,12 +13,6 @@ use lecturejet_publication::{
     OpenedInput, PreparedDestination, PublicationError, PublicationOutcome,
 };
 pub use lecturejet_publication::{PublicationDisposition, PublishMode};
-
-pub fn owner_boundary_marker() -> usize {
-    let _ = TypeId::of::<lecturejet_media::Discovery>();
-    let _ = TypeId::of::<lecturejet_publication::InputIdentity>();
-    0
-}
 
 #[derive(Debug)]
 pub struct AnalysisJob {
@@ -134,9 +125,6 @@ impl PcmConsumer for DetectorConsumer<'_> {
             })
     }
 }
-
-#[allow(dead_code)]
-fn _sample_type_is_domain_only(_: SampleIndex48k) {}
 
 #[cfg(test)]
 mod render_tests {

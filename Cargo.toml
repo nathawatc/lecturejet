@@ -38,7 +38,7 @@ gstreamer-app = { version = "0.25", package = "gstreamer-app" }
 gstreamer-audio = { version = "0.25", package = "gstreamer-audio" }
 gstreamer-video = { version = "0.25", package = "gstreamer-video" }
 gstreamer-pbutils = { version = "0.25", package = "gstreamer-pbutils" }
-gstreamer-allocators = { version = "0.25", package = "gstreamer-allocators" }
+
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

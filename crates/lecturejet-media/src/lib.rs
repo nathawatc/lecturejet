@@ -1,6 +1,5 @@
 #![doc = "The sole owner of GStreamer and native media integration."]
 
-use std::any::TypeId;
 #[cfg(unix)]
 use std::os::fd::AsRawFd;
 #[cfg(unix)]
@@ -574,17 +573,6 @@ fn scan_samples<C: PcmConsumer>(
             }
         }
     }
-}
-
-/// Kept as a compatibility marker for architecture tests; no binding escapes this crate.
-pub fn binding_owner_marker() -> usize {
-    let _ = TypeId::of::<gst::Element>();
-    let _ = TypeId::of::<gst_app::AppSink>();
-    let _ = TypeId::of::<gstreamer_audio::AudioInfo>();
-    let _ = TypeId::of::<gstreamer_video::VideoInfo>();
-    let _ = TypeId::of::<pbutils::Discoverer>();
-    let _ = TypeId::of::<gstreamer_allocators::DmaBufAllocator>();
-    0
 }
 
 #[cfg(test)]
