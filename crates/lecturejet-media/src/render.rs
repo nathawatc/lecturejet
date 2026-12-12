@@ -219,10 +219,13 @@ impl Runtime {
                 stop_pair(&input, &output_graph.pipeline);
                 return Err(MediaError::Cancelled);
             }
+            let pull_audio =
+                !input_audio_eos && audio_src.current_level_bytes() < audio_src.max_bytes();
+            let pull_video =
+                !input_video_eos && video_src.current_level_bytes() < video_src.max_bytes();
             let mut progressed = false;
-            if !input_audio_eos {
-                if let Some(sample) = audio_sink.try_pull_sample(gst::ClockTime::from_mseconds(10))
-                {
+            if pull_audio {
+                if let Some(sample) = audio_sink.try_pull_sample(gst::ClockTime::from_mseconds(5)) {
                     push_audio_sample(
                         &sample,
                         &audio_src,
@@ -244,9 +247,8 @@ impl Runtime {
                     })?;
                 }
             }
-            if !input_video_eos {
-                if let Some(sample) = video_sink.try_pull_sample(gst::ClockTime::from_mseconds(10))
-                {
+            if pull_video {
+                if let Some(sample) = video_sink.try_pull_sample(gst::ClockTime::from_mseconds(5)) {
                     let buffer = sample.buffer().ok_or_else(|| {
                         MediaError::Pipeline("video sample without buffer".into())
                     })?;
@@ -291,6 +293,9 @@ impl Runtime {
                         )
                     })?;
                 }
+            }
+            if !pull_audio && !pull_video && !(input_audio_eos && input_video_eos) {
+                std::thread::sleep(std::time::Duration::from_millis(5));
             }
             if progressed && let Some(progress) = progress.as_deref_mut() {
                 progress.render_progress(next_audio_sample, audio_samples, video_frames);
@@ -390,8 +395,8 @@ fn build_output(
 ) -> Result<OutputGraph, MediaError> {
     let output = profile.output;
     let pipeline = gst::Pipeline::new();
-    let audio_src = make_src("audio-input", audio_caps)?;
-    let video_src = make_src("video-input", video_caps)?;
+    let audio_src = make_src("audio-input", audio_caps, 4_000_000)?;
+    let video_src = make_src("video-input", video_caps, 32_000_000)?;
     let audio_queue = make_element("queue")?;
     audio_queue.set_property("max-size-buffers", 8u32);
     let video_queue = make_element("queue")?;
@@ -494,13 +499,17 @@ fn build_output(
     })
 }
 
-fn make_src(name: &str, caps: &gst::CapsRef) -> Result<gst_app::AppSrc, MediaError> {
+fn make_src(
+    name: &str,
+    caps: &gst::CapsRef,
+    max_bytes: u64,
+) -> Result<gst_app::AppSrc, MediaError> {
     let source = gst::ElementFactory::make("appsrc")
         .name(name)
         .property("format", gst::Format::Time)
         .property("is-live", false)
         .property("block", false)
-        .property("max-bytes", 2_000_000u64)
+        .property("max-bytes", max_bytes)
         .build()
         .map_err(|e| MediaError::Pipeline(e.to_string()))?
         .downcast::<gst_app::AppSrc>()
