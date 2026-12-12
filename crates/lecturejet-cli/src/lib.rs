@@ -5,9 +5,9 @@ mod config;
 mod report;
 
 pub use args::{
-    AnalysisOptions, Arguments, AudioChoice, Command, CommonOptions, Container, DoctorOptions,
-    FormatOptions, HardwarePolicy, OutputFormat, OutputOptions, ProfileOptions, ProgressMode,
-    RenderOptions, VideoCodec,
+    AnalysisOptions, Arguments, Command, CommonOptions, Container, DoctorOptions, FormatOptions,
+    HardwarePolicy, OutputFormat, OutputOptions, ProfileOptions, ProgressMode, RenderOptions,
+    VideoCodec,
 };
 pub use config::{
     ConfigAnalysis, ConfigFile, ConfigRender, ResolvedAnalysis, ResolvedCommon, ResolvedProfile,
@@ -56,7 +56,6 @@ mod tests {
                 rnnoise: None,
             },
             profile: ProfileOptions {
-                audio: None,
                 container: None,
                 video_codec: None,
                 hardware: None,
@@ -92,7 +91,6 @@ mod tests {
                 rnnoise: None,
             },
             profile: ProfileOptions {
-                audio: None,
                 container: None,
                 video_codec: None,
                 hardware: None,
@@ -124,7 +122,6 @@ mod tests {
     #[test]
     fn hevc_with_hardware_off_is_rejected() {
         let profile = ResolvedProfile {
-            audio: AudioChoice::Mono,
             container: Container::Mp4,
             video_codec: VideoCodec::Hevc,
             hardware: HardwarePolicy::Off,

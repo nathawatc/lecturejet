@@ -22,7 +22,6 @@ pub struct ConfigAnalysis {
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ConfigRender {
-    pub audio: Option<AudioChoice>,
     pub container: Option<Container>,
     pub video_codec: Option<VideoCodec>,
     pub hardware: Option<HardwarePolicy>,
@@ -44,7 +43,6 @@ pub struct ResolvedCommon {
 }
 #[derive(Clone, Debug)]
 pub struct ResolvedProfile {
-    pub audio: AudioChoice,
     pub container: Container,
     pub video_codec: VideoCodec,
     pub hardware: HardwarePolicy,
@@ -54,7 +52,6 @@ pub struct ResolvedProfile {
 #[derive(Clone, Debug)]
 pub struct ResolvedRender {
     pub analysis: ResolvedAnalysis,
-    pub audio: AudioChoice,
     pub container: Container,
     pub video_codec: VideoCodec,
     pub hardware: HardwarePolicy,
@@ -134,7 +131,6 @@ pub fn resolve_render_for_output(
     }
     let options = ResolvedRender {
         analysis: analysis(&raw.analysis, config),
-        audio: profile.audio,
         container: profile.container,
         video_codec: profile.video_codec,
         hardware: profile.hardware,
@@ -178,7 +174,6 @@ pub fn container_from_extension(path: &std::path::Path) -> Option<Container> {
 fn resolve_profile(raw: &ProfileOptions, config: Option<&ConfigFile>) -> ResolvedProfile {
     let cfg = config.map(|c| &c.render);
     ResolvedProfile {
-        audio: raw.audio.or(cfg.and_then(|c| c.audio)).unwrap_or_default(),
         container: raw
             .container
             .or(cfg.and_then(|c| c.container))
@@ -208,12 +203,6 @@ pub fn resolve_doctor(
 }
 
 pub fn validate_profile(profile: &ResolvedProfile) -> Result<(), String> {
-    if profile.audio == AudioChoice::Stereo {
-        return Err(
-            "stereo output is not supported by the current bounded renderer; use --audio mono"
-                .into(),
-        );
-    }
     if profile.vaapi_device.is_some() && profile.hardware == HardwarePolicy::Off {
         return Err("--vaapi-device conflicts with --hardware off".into());
     }
@@ -253,7 +242,6 @@ pub fn validate_options(options: &ResolvedRender) -> Result<(), String> {
         return Err("--in-place and --force are mutually exclusive".into());
     }
     validate_profile(&ResolvedProfile {
-        audio: options.audio,
         container: options.container,
         video_codec: options.video_codec,
         hardware: options.hardware,

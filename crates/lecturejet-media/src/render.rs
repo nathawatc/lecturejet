@@ -1016,6 +1016,53 @@ mod tests {
         assert_eq!(SoftwareOutput::VaMkvHevcAac.mux_factory(), "matroskamux");
     }
 
+    fn generate_webm_fixture(
+        path: &std::path::Path,
+        video_buffers: u32,
+        fps: u32,
+        audio_buffers: u32,
+        audio_rate: u32,
+        audio_channels: u32,
+    ) {
+        let status = std::process::Command::new("gst-launch-1.0")
+            .args(["-q", "-e", "webmmux", "name=mux", "!", "filesink"])
+            .arg(format!("location={}", path.display()))
+            .args([
+                "videotestsrc",
+                &format!("num-buffers={video_buffers}"),
+                "!",
+                &format!("video/x-raw,framerate={fps}/1,width=160,height=120"),
+                "!",
+                "videoconvert",
+                "!",
+                "vp8enc",
+                "deadline=1",
+                "!",
+                "queue",
+                "!",
+                "mux.",
+            ])
+            .args([
+                "audiotestsrc",
+                &format!("num-buffers={audio_buffers}"),
+                "!",
+                &format!("audio/x-raw,rate={audio_rate},channels={audio_channels}"),
+                "!",
+                "audioconvert",
+                "!",
+                "audioresample",
+                "!",
+                "opusenc",
+                "!",
+                "queue",
+                "!",
+                "mux.",
+            ])
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+
     #[test]
     fn rnnoise_render_handles_stereo_44k_and_missing_intermediate_pts() {
         if std::env::var_os("LECTUREJET_RENDER").is_none() {
@@ -1032,43 +1079,7 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         let input = root.join("stereo44k.webm");
         let output = root.join("denoised.webm");
-        let status = std::process::Command::new("gst-launch-1.0")
-            .args(["-q", "-e", "webmmux", "name=mux", "!", "filesink"])
-            .arg(format!("location={}", input.display()))
-            .args([
-                "videotestsrc",
-                "num-buffers=24",
-                "!",
-                "video/x-raw,framerate=24/1,width=160,height=120",
-                "!",
-                "videoconvert",
-                "!",
-                "vp8enc",
-                "deadline=1",
-                "!",
-                "queue",
-                "!",
-                "mux.",
-            ])
-            .args([
-                "audiotestsrc",
-                "num-buffers=44",
-                "!",
-                "audio/x-raw,rate=44100,channels=2",
-                "!",
-                "audioconvert",
-                "!",
-                "audioresample",
-                "!",
-                "opusenc",
-                "!",
-                "queue",
-                "!",
-                "mux.",
-            ])
-            .status()
-            .unwrap();
-        assert!(status.success());
+        generate_webm_fixture(&input, 24, 24, 44, 44_100, 2);
         let discovery = runtime.discover(&input).unwrap();
         let plan = EditPlan::from_detected_cuts(SampleIndex48k::new(48_000), &[]).unwrap();
         let file = File::create(&output).unwrap();
@@ -1155,43 +1166,7 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         let input = root.join("input.webm");
         let output = root.join("output.webm");
-        let status = std::process::Command::new("gst-launch-1.0")
-            .args(["-q", "-e", "webmmux", "name=mux", "!", "filesink"])
-            .arg(format!("location={}", input.display()))
-            .args([
-                "videotestsrc",
-                "num-buffers=30",
-                "!",
-                "video/x-raw,framerate=30/1,width=160,height=120",
-                "!",
-                "videoconvert",
-                "!",
-                "vp8enc",
-                "deadline=1",
-                "!",
-                "queue",
-                "!",
-                "mux.",
-            ])
-            .args([
-                "audiotestsrc",
-                "num-buffers=48",
-                "!",
-                "audioconvert",
-                "!",
-                "audioresample",
-                "!",
-                "audio/x-raw,rate=48000,channels=1",
-                "!",
-                "opusenc",
-                "!",
-                "queue",
-                "!",
-                "mux.",
-            ])
-            .status()
-            .unwrap();
-        assert!(status.success());
+        generate_webm_fixture(&input, 30, 30, 48, 48_000, 1);
         let runtime = Runtime::initialize().unwrap();
         let discovery = runtime.discover(&input).unwrap();
         let cut =

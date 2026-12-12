@@ -44,44 +44,6 @@ impl PreparedRender {
             profile,
         })
     }
-    pub fn prepare(
-        input: &Path,
-        plan: &EditPlan,
-        profile: RenderProfile,
-    ) -> Result<Self, RenderError> {
-        let opened = lecturejet_publication::OpenedInput::open(input)?;
-        let runtime = Runtime::initialize()?;
-        #[cfg(unix)]
-        let discovery = runtime.discover_file(opened.file())?;
-        #[cfg(not(unix))]
-        let discovery = runtime.discover(opened.path())?;
-        if !opened.unchanged()? {
-            return Err(RenderError::InputChanged);
-        }
-        Ok(Self {
-            opened,
-            discovery,
-            plan: plan.clone(),
-            profile,
-        })
-    }
-    pub fn render_and_publish(
-        self,
-        destination: &Path,
-        cancel: &MediaCancelToken,
-        gate: &CommitGate,
-    ) -> Result<PublicationOutcome, RenderError> {
-        self.render_and_publish_with_mode(destination, PublishMode::NoReplace, cancel, gate)
-    }
-    pub fn render_and_publish_with_mode(
-        self,
-        destination: &Path,
-        mode: PublishMode,
-        cancel: &MediaCancelToken,
-        gate: &CommitGate,
-    ) -> Result<PublicationOutcome, RenderError> {
-        self.render_and_publish_with_progress(destination, mode, cancel, gate, None)
-    }
     pub fn render_and_publish_with_progress(
         self,
         destination: &Path,
@@ -116,21 +78,11 @@ impl PreparedRender {
     }
 }
 
-pub fn render_and_publish(
-    input: &Path,
-    destination: &Path,
-    plan: &EditPlan,
-    profile: RenderProfile,
-    cancel: &MediaCancelToken,
-    gate: &CommitGate,
-) -> Result<PublicationOutcome, RenderError> {
-    PreparedRender::prepare(input, plan, profile)?.render_and_publish(destination, cancel, gate)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use lecturejet_core::{CancelToken, SampleIndex48k};
+    use crate::AnalysisJob;
+    use lecturejet_core::{CancelToken, SilencePolicy};
     use lecturejet_media::{AudioMode, SoftwareOutput};
     #[test]
     fn render_and_publish_consumes_stage_after_real_eos() {
@@ -181,20 +133,29 @@ mod tests {
             .status()
             .unwrap();
         assert!(status.success());
-        let plan = EditPlan::from_detected_cuts(SampleIndex48k::new(48_000), &[]).unwrap();
-        let result = render_and_publish(
-            &input,
-            &output,
-            &plan,
+        let cancel = CancelToken::new();
+        let policy = SilencePolicy::new(-38.0, 450, 150).unwrap();
+        let analysis = AnalysisJob::new(policy)
+            .analyze(&input, AudioMode::Mono, &cancel)
+            .unwrap();
+        let prepared = PreparedRender::from_analysis(
+            analysis,
             RenderProfile {
                 output: SoftwareOutput::WebmVp8Opus,
                 audio: AudioMode::Mono,
                 vaapi_device: None,
             },
-            &CancelToken::new(),
-            &CommitGate::new(),
         )
         .unwrap();
+        let result = prepared
+            .render_and_publish_with_progress(
+                &output,
+                PublishMode::NoReplace,
+                &cancel,
+                &CommitGate::new(),
+                None,
+            )
+            .unwrap();
         assert_eq!(
             result.disposition,
             lecturejet_publication::PublicationDisposition::PublishedDurable

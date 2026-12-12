@@ -13,4 +13,4 @@ pub use lecturejet_publication::{
     PublicationDisposition, PublicationError, PublishMode, preflight_destination, probe_stage_dir,
     same_file_identity,
 };
-pub use render::{PreparedRender, RenderError, render_and_publish};
+pub use render::{PreparedRender, RenderError};

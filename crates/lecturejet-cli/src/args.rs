@@ -21,12 +21,6 @@ pub enum ProgressMode {
     Off,
 }
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, ValueEnum, Deserialize)]
-pub enum AudioChoice {
-    #[default]
-    Mono,
-    Stereo,
-}
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, ValueEnum, Deserialize)]
 pub enum Container {
     #[default]
     Mp4,
@@ -71,8 +65,6 @@ pub struct OutputOptions {
 
 #[derive(Clone, Debug, Args)]
 pub struct ProfileOptions {
-    #[arg(long, value_enum)]
-    pub audio: Option<AudioChoice>,
     #[arg(long, value_enum)]
     pub container: Option<Container>,
     #[arg(long = "video-codec", value_enum)]
