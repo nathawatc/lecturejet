@@ -10,12 +10,12 @@ use lecturejet_media::{AudioChunk, AudioMode, CancelToken, MediaError, PcmConsum
 
 #[derive(Default)]
 struct Collector {
-    chunks: Vec<AudioChunk>,
+    starts: Vec<u64>,
 }
 
 impl PcmConsumer for Collector {
-    fn consume(&mut self, chunk: AudioChunk) -> Result<(), MediaError> {
-        self.chunks.push(chunk);
+    fn consume(&mut self, chunk: AudioChunk<'_>) -> Result<(), MediaError> {
+        self.starts.push(chunk.start().as_u64());
         Ok(())
     }
 }
@@ -123,8 +123,8 @@ fn h264_aac_audio_analysis_does_not_initialize_video_output() {
         .unwrap();
     assert!(receipt.samples > 48_000);
     assert!(receipt.buffers > 0);
-    assert!(!collector.chunks.is_empty());
-    assert_eq!(collector.chunks.first().unwrap().start().as_u64(), 0);
+    assert!(!collector.starts.is_empty());
+    assert_eq!(*collector.starts.first().unwrap(), 0);
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -172,13 +172,8 @@ fn qualified_audio_containers_bind_and_scan_selected_stream() {
             .unwrap();
         assert!(receipt.samples > 48_000, "{extension} decoded samples");
         assert!(receipt.buffers > 0, "{extension} decoded buffers");
-        assert_eq!(collector.chunks.first().unwrap().start().as_u64(), 0);
-        assert!(
-            collector
-                .chunks
-                .windows(2)
-                .all(|pair| { pair[1].start().as_u64() >= pair[0].start().as_u64() })
-        );
+        assert_eq!(*collector.starts.first().unwrap(), 0);
+        assert!(collector.starts.windows(2).all(|pair| pair[1] >= pair[0]));
     }
     let _ = std::fs::remove_dir_all(dir);
 }

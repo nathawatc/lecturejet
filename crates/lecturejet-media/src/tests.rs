@@ -25,13 +25,23 @@ fn cancel_token_is_signal_only() {
     assert!(token.is_cancelled());
 }
 
+struct RecordedChunk {
+    start: lecturejet_core::SampleIndex48k,
+    len: usize,
+    discont: bool,
+}
+
 #[derive(Default)]
 struct Collector {
-    chunks: Vec<AudioChunk>,
+    chunks: Vec<RecordedChunk>,
 }
 impl PcmConsumer for Collector {
-    fn consume(&mut self, chunk: AudioChunk) -> Result<(), MediaError> {
-        self.chunks.push(chunk);
+    fn consume(&mut self, chunk: AudioChunk<'_>) -> Result<(), MediaError> {
+        self.chunks.push(RecordedChunk {
+            start: chunk.start(),
+            len: chunk.samples().len(),
+            discont: chunk.is_discontinuous(),
+        });
         Ok(())
     }
 }
@@ -67,13 +77,9 @@ fn real_wav_discovery_and_bounded_scan_preserve_sample_identity() {
         .unwrap();
     assert_eq!(receipt.samples, 480);
     assert!(receipt.buffers > 0);
-    assert_eq!(collector.chunks.first().unwrap().start().as_u64(), 0);
+    assert_eq!(collector.chunks.first().unwrap().start.as_u64(), 0);
     assert_eq!(
-        collector
-            .chunks
-            .iter()
-            .map(|c| c.samples().len() as u64)
-            .sum::<u64>(),
+        collector.chunks.iter().map(|c| c.len as u64).sum::<u64>(),
         480
     );
 
@@ -84,14 +90,10 @@ fn real_wav_discovery_and_bounded_scan_preserve_sample_identity() {
         let receipt = denoise.unwrap();
         assert_eq!(receipt.samples, 480);
         assert_eq!(
-            denoised
-                .chunks
-                .iter()
-                .map(|c| c.samples().len() as u64)
-                .sum::<u64>(),
+            denoised.chunks.iter().map(|c| c.len as u64).sum::<u64>(),
             480
         );
-        assert_eq!(denoised.chunks.first().unwrap().start().as_u64(), 0);
+        assert_eq!(denoised.chunks.first().unwrap().start.as_u64(), 0);
     } else {
         assert_eq!(denoise, Err(MediaError::RequestedDenoiserUnavailable));
     }
@@ -180,8 +182,8 @@ fn normalized_gap_is_reported_without_joining_sample_runs() {
     .unwrap();
     assert_eq!(receipt.samples, 1_440);
     assert_eq!(collector.chunks.len(), 2);
-    assert_eq!(collector.chunks[0].start().as_u64(), 0);
-    assert!(collector.chunks[1].is_discontinuous());
-    assert_eq!(collector.chunks[1].start().as_u64(), 960);
+    assert_eq!(collector.chunks[0].start.as_u64(), 0);
+    assert!(collector.chunks[1].discont);
+    assert_eq!(collector.chunks[1].start.as_u64(), 960);
     let _ = pipeline.set_state(gst::State::Null);
 }

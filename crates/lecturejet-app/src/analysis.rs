@@ -118,7 +118,7 @@ struct DetectorConsumer<'a> {
     detector: &'a mut Detector,
 }
 impl PcmConsumer for DetectorConsumer<'_> {
-    fn consume(&mut self, chunk: lecturejet_media::AudioChunk) -> Result<(), MediaError> {
+    fn consume(&mut self, chunk: lecturejet_media::AudioChunk<'_>) -> Result<(), MediaError> {
         self.detector
             .consume(PcmSpan {
                 start: chunk.start(),

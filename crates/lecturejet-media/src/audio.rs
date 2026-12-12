@@ -188,6 +188,7 @@ pub(crate) fn scan_samples<C: PcmConsumer>(
     let mut next = 0u64;
     let mut origin_nanos = None;
     let mut buffers = 0u64;
+    let mut scratch = Vec::new();
     loop {
         if cancel.is_cancelled() {
             return Err(MediaError::Cancelled);
@@ -204,12 +205,14 @@ pub(crate) fn scan_samples<C: PcmConsumer>(
             if !remainder.is_empty() {
                 return Err(MediaError::UnsupportedAudio("unaligned F32 buffer".into()));
             }
-            let values = words
-                .iter()
-                .map(|b| f32::from_le_bytes(*b))
-                .collect::<Vec<_>>();
-            if values.iter().any(|v| !v.is_finite()) {
-                return Err(MediaError::NonFiniteSample);
+            scratch.clear();
+            scratch.reserve(words.len());
+            for word in words {
+                let value = f32::from_le_bytes(*word);
+                if !value.is_finite() {
+                    return Err(MediaError::NonFiniteSample);
+                }
+                scratch.push(value);
             }
             if buffers == 0 && buffer.pts().is_none() {
                 return Err(MediaError::MissingTimestamp);
@@ -232,7 +235,7 @@ pub(crate) fn scan_samples<C: PcmConsumer>(
             let discont = buffer.flags().contains(gst::BufferFlags::DISCONT) || start > next;
             let chunk = AudioChunk {
                 start: SampleIndex48k::new(start),
-                samples: values,
+                samples: &scratch,
                 pts: relative_nanos.and_then(SourceTime::from_nanos),
                 discont,
             };

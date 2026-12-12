@@ -67,19 +67,19 @@ impl std::fmt::Display for MediaError {
 }
 impl std::error::Error for MediaError {}
 
-#[derive(Clone, Debug)]
-pub struct AudioChunk {
+#[derive(Clone, Copy, Debug)]
+pub struct AudioChunk<'a> {
     pub(crate) start: SampleIndex48k,
-    pub(crate) samples: Vec<f32>,
+    pub(crate) samples: &'a [f32],
     pub(crate) pts: Option<SourceTime>,
     pub(crate) discont: bool,
 }
-impl AudioChunk {
+impl<'a> AudioChunk<'a> {
     pub fn start(&self) -> SampleIndex48k {
         self.start
     }
-    pub fn samples(&self) -> &[f32] {
-        &self.samples
+    pub fn samples(&self) -> &'a [f32] {
+        self.samples
     }
     pub fn pts(&self) -> Option<SourceTime> {
         self.pts
@@ -89,7 +89,7 @@ impl AudioChunk {
     }
 }
 pub trait PcmConsumer {
-    fn consume(&mut self, chunk: AudioChunk) -> Result<(), MediaError>;
+    fn consume(&mut self, chunk: AudioChunk<'_>) -> Result<(), MediaError>;
 }
 pub trait ProgressSink {
     fn discovery_duration(&mut self, _total_samples: Option<u64>) {}
