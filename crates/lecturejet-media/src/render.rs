@@ -33,11 +33,16 @@ pub enum SoftwareOutput {
 }
 
 impl SoftwareOutput {
+    pub(crate) const fn va_encoder_suffix(self) -> Option<&'static str> {
+        match self {
+            Self::VaH264Aac | Self::VaMkvH264Aac => Some("h264enc"),
+            Self::VaHevcAac | Self::VaMkvHevcAac => Some("h265enc"),
+            Self::WebmVp8Opus | Self::WebmVp9Opus | Self::Mp4H264Aac | Self::MkvH264Aac => None,
+        }
+    }
+
     pub(crate) const fn is_va(self) -> bool {
-        matches!(
-            self,
-            Self::VaH264Aac | Self::VaMkvH264Aac | Self::VaHevcAac | Self::VaMkvHevcAac
-        )
+        self.va_encoder_suffix().is_some()
     }
 
     pub(crate) const fn mux_factory(self) -> &'static str {
@@ -94,17 +99,17 @@ impl Runtime {
                 &["openh264enc", "h264parse", "faac", "aacparse"]
             }
             SoftwareOutput::VaH264Aac | SoftwareOutput::VaMkvH264Aac => {
-                &["vah264enc", "h264parse", "faac", "aacparse"]
+                &["h264parse", "faac", "aacparse"]
             }
             SoftwareOutput::VaHevcAac | SoftwareOutput::VaMkvHevcAac => {
-                &["vah265enc", "h265parse", "faac", "aacparse"]
+                &["h265parse", "faac", "aacparse"]
             }
         };
         let mux = profile.output.mux_factory();
         if gst::ElementFactory::find(mux).is_none() {
             return Err(MediaError::MissingPlugin(mux.into()));
         }
-        if profile.output.is_va() {
+        if let Some(va_suffix) = profile.output.va_encoder_suffix() {
             if let Some(device) = &profile.vaapi_device {
                 let valid = discover_vaapi_devices()
                     .iter()
@@ -114,6 +119,12 @@ impl Runtime {
                 }
             } else if discover_vaapi_devices().is_empty() {
                 return Err(MediaError::VaapiUnavailable);
+            }
+            if resolve_va_factory(va_suffix, profile.vaapi_device.as_deref()).is_none() {
+                return Err(match &profile.vaapi_device {
+                    Some(device) => MediaError::VaapiDevice(device.display().to_string()),
+                    None => MediaError::MissingPlugin(format!("va{va_suffix}")),
+                });
             }
         }
         for factory in required {
@@ -405,11 +416,10 @@ fn build_output(
     video_queue.set_property("max-size-buffers", 4u32);
     let audio_convert = make_element("audioconvert")?;
     let video_convert = make_element("videoconvert")?;
-    let va_route = output.is_va();
-    let va_upload = if va_route && gst::ElementFactory::find("vapostproc").is_some() {
-        let element = make_element("vapostproc")?;
-        configure_va_device(&element, profile.vaapi_device.as_deref());
-        Some(element)
+    let va_upload = if output.is_va() {
+        resolve_va_factory("postproc", profile.vaapi_device.as_deref())
+            .map(|factory| make_element(&factory))
+            .transpose()?
     } else {
         None
     };
@@ -435,24 +445,29 @@ fn build_output(
             Some(make_element("h264parse")?),
             make_element(output.mux_factory())?,
         ),
-        SoftwareOutput::VaH264Aac | SoftwareOutput::VaMkvH264Aac => (
-            make_element("faac")?,
-            Some(make_element("aacparse")?),
-            make_element("vah264enc")?,
-            Some(make_element("h264parse")?),
-            make_element(output.mux_factory())?,
-        ),
-        SoftwareOutput::VaHevcAac | SoftwareOutput::VaMkvHevcAac => (
-            make_element("faac")?,
-            Some(make_element("aacparse")?),
-            make_element("vah265enc")?,
-            Some(make_element("h265parse")?),
-            make_element(output.mux_factory())?,
-        ),
+        SoftwareOutput::VaH264Aac | SoftwareOutput::VaMkvH264Aac => {
+            let factory = resolve_va_factory("h264enc", profile.vaapi_device.as_deref())
+                .ok_or(MediaError::VaapiUnavailable)?;
+            (
+                make_element("faac")?,
+                Some(make_element("aacparse")?),
+                make_element(&factory)?,
+                Some(make_element("h264parse")?),
+                make_element(output.mux_factory())?,
+            )
+        }
+        SoftwareOutput::VaHevcAac | SoftwareOutput::VaMkvHevcAac => {
+            let factory = resolve_va_factory("h265enc", profile.vaapi_device.as_deref())
+                .ok_or(MediaError::VaapiUnavailable)?;
+            (
+                make_element("faac")?,
+                Some(make_element("aacparse")?),
+                make_element(&factory)?,
+                Some(make_element("h265parse")?),
+                make_element(output.mux_factory())?,
+            )
+        }
     };
-    if va_route {
-        configure_va_device(&video_encoder, profile.vaapi_device.as_deref());
-    }
     let sink = make_element("fdsink")?;
     sink.set_property("fd", fd);
     let mut elements = vec![
@@ -871,20 +886,44 @@ fn make_element(factory: &str) -> Result<gst::Element, MediaError> {
         .map_err(|e| MediaError::Pipeline(e.to_string()))
 }
 
-/// Configure the native VA route without exposing GStreamer types outside media.
-/// Different driver generations expose the device as either a string or a
-/// property-backed object; the string form is the portable GStreamer contract.
-fn configure_va_device(element: &gst::Element, device: Option<&std::path::Path>) {
-    let Some(device) = device else { return };
-    if element.find_property("device").is_some() {
-        element.set_property_from_str("device", &device.display().to_string());
+/// Resolve the GStreamer `va` plugin factory for a given suffix (`"h264enc"`, `"h265enc"`,
+/// `"postproc"`) and optional DRM render node. Modern GStreamer VA elements bind their
+/// device at plugin registration time: the primary node uses `va<suffix>` (verified via its
+/// read-only `device-path` property), while secondary nodes register `va<renderD...><suffix>`.
+fn resolve_va_factory(suffix: &str, device: Option<&std::path::Path>) -> Option<String> {
+    let default_name = format!("va{suffix}");
+    let Some(device) = device else {
+        return gst::ElementFactory::find(&default_name).map(|_| default_name);
+    };
+    if let Some(node) = device.file_name().and_then(|name| name.to_str()) {
+        let per_node = format!("va{node}{suffix}");
+        if gst::ElementFactory::find(&per_node).is_some() {
+            return Some(per_node);
+        }
     }
+    let element = gst::ElementFactory::make(&default_name).build().ok()?;
+    let actual = element.property::<Option<String>>("device-path")?;
+    (std::path::Path::new(&actual) == device).then_some(default_name)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use lecturejet_core::{SampleIndex48k, SampleSpan};
+
+    #[test]
+    fn va_factory_resolution_rejects_mismatched_render_node() {
+        gst::init().unwrap();
+        assert_eq!(
+            resolve_va_factory("h264enc", Some(std::path::Path::new("/dev/dri/renderD999"))),
+            None
+        );
+        if gst::ElementFactory::find("vah264enc").is_some()
+            && let Some(first_node) = discover_vaapi_devices().first()
+        {
+            assert!(resolve_va_factory("h264enc", Some(first_node)).is_some());
+        }
+    }
 
     #[test]
     fn bus_error_drains_preceding_messages_and_returns_error() {
