@@ -9,7 +9,9 @@ use gstreamer_app as gst_app;
 use gstreamer_pbutils::{self as pbutils, prelude::DiscovererStreamInfoExt};
 use lecturejet_core::{SAMPLE_RATE, SampleIndex48k, SourceTime};
 
+mod render;
 pub use lecturejet_core::CancelToken;
+pub use render::{FinalizedMedia, RenderProfile, SoftwareOutput};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AudioMode {
@@ -24,6 +26,7 @@ pub enum MediaError {
     Discovery(String),
     MissingPlugin(String),
     NoAudioStream,
+    NoVideoStream,
     AmbiguousStreamBinding,
     UnsupportedAudio(String),
     RequestedDenoiserUnavailable,
@@ -164,6 +167,9 @@ pub struct Discovery {
 }
 
 impl Discovery {
+    pub(crate) fn uri(&self) -> &str {
+        &self.uri
+    }
     pub fn duration(&self) -> Option<SourceTime> {
         self.duration
     }

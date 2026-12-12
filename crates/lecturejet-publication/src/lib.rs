@@ -246,6 +246,10 @@ pub struct PublicationOutcome {
 }
 
 impl SealedOutput {
+    pub fn discard(self) {
+        self.cleanup();
+    }
+
     pub fn publish(
         self,
         gate: &CommitGate,

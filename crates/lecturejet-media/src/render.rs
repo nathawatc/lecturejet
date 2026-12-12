@@ -1,0 +1,646 @@
+use std::fs::File;
+use std::os::fd::AsRawFd;
+
+use gstreamer as gst;
+use gstreamer::prelude::*;
+use gstreamer_app as gst_app;
+use lecturejet_core::{EditPlan, SAMPLE_RATE, SampleIndex48k};
+
+use crate::{
+    AudioMode, CancelToken, Discovery, MediaError, PresentationOffset, Runtime, TimestampMapper,
+};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SoftwareOutput {
+    WebmVp8Opus,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RenderProfile {
+    pub output: SoftwareOutput,
+    pub audio: AudioMode,
+}
+
+#[derive(Debug)]
+pub struct FinalizedMedia {
+    file: Option<File>,
+    pub audio_samples: u64,
+    pub video_frames: u64,
+}
+
+impl FinalizedMedia {
+    pub fn into_file(mut self) -> File {
+        self.file
+            .take()
+            .expect("finalized media owns its output file")
+    }
+}
+
+#[derive(Debug)]
+struct VideoFrame {
+    buffer: gst::Buffer,
+    pts: gst::ClockTime,
+    duration: Option<gst::ClockTime>,
+}
+
+impl Runtime {
+    pub fn qualify_software(
+        &self,
+        discovery: &Discovery,
+        profile: RenderProfile,
+    ) -> Result<RenderProfile, MediaError> {
+        if discovery.video_stream_count() == 0 {
+            return Err(MediaError::NoVideoStream);
+        }
+        let required = match profile.output {
+            SoftwareOutput::WebmVp8Opus => ["vp8enc", "opusenc", "webmmux"],
+        };
+        for factory in required {
+            if gst::ElementFactory::find(factory).is_none() {
+                return Err(MediaError::MissingPlugin(factory.into()));
+            }
+        }
+        if profile.audio == AudioMode::DenoisedMono
+            && gst::ElementFactory::find("audiornnoise").is_none()
+        {
+            return Err(MediaError::RequestedDenoiserUnavailable);
+        }
+        Ok(profile)
+    }
+
+    pub fn render(
+        &self,
+        discovery: &Discovery,
+        plan: &EditPlan,
+        profile: RenderProfile,
+        output: File,
+        cancel: &CancelToken,
+    ) -> Result<FinalizedMedia, MediaError> {
+        let profile = self.qualify_software(discovery, profile)?;
+        if plan.kept_samples() == 0 {
+            return Err(MediaError::ArithmeticOverflow);
+        }
+        let (input, audio_sink, video_sink) = build_input(discovery, profile.audio)?;
+        let _input_shutdown = PipelineShutdown(input.clone());
+        input
+            .set_state(gst::State::Playing)
+            .map_err(|e| MediaError::Pipeline(format!("input playing: {e:?}")))?;
+
+        let first_audio = pull_required(&audio_sink, &input, cancel, "audio")?;
+        let first_video = pull_required(&video_sink, &input, cancel, "video")?;
+        let audio_caps = first_audio
+            .caps()
+            .ok_or_else(|| MediaError::Pipeline("audio sample has no caps".into()))?;
+        let video_caps = first_video
+            .caps()
+            .ok_or_else(|| MediaError::Pipeline("video sample has no caps".into()))?;
+        let output_graph = build_output(audio_caps, video_caps, output.as_raw_fd())?;
+        let _output_shutdown = PipelineShutdown(output_graph.pipeline.clone());
+        let (audio_src, video_src) = output_graph.sources;
+        output_graph
+            .pipeline
+            .set_state(gst::State::Playing)
+            .map_err(|e| MediaError::Pipeline(format!("output playing: {e:?}")))?;
+
+        let audio_origin = first_audio
+            .buffer()
+            .and_then(|b| b.pts())
+            .ok_or(MediaError::MissingTimestamp)?;
+        let video_origin = first_video
+            .buffer()
+            .and_then(|b| b.pts())
+            .ok_or(MediaError::MissingTimestamp)?;
+        let common_origin = audio_origin.min(video_origin);
+        let audio_offset = audio_origin
+            .nseconds()
+            .checked_sub(common_origin.nseconds())
+            .ok_or(MediaError::ArithmeticOverflow)?;
+        let audio_mapper = TimestampMapper::new(PresentationOffset::from_nanos(
+            audio_origin.nseconds() as i128,
+        ));
+
+        let mut audio_samples = 0u64;
+        let mut video_frames = 0u64;
+        push_audio_sample(
+            &first_audio,
+            &audio_src,
+            plan,
+            audio_mapper,
+            audio_offset,
+            &mut audio_samples,
+        )?;
+
+        let mut previous = VideoFrame {
+            buffer: first_video
+                .buffer()
+                .ok_or_else(|| MediaError::Pipeline("video sample without buffer".into()))?
+                .copy(),
+            pts: video_origin,
+            duration: first_video.buffer().and_then(|buffer| buffer.duration()),
+        };
+        let mut input_audio_eos = false;
+        let mut input_video_eos = false;
+        loop {
+            if cancel.is_cancelled() {
+                stop_pair(&input, &output_graph.pipeline);
+                return Err(MediaError::Cancelled);
+            }
+            let mut progressed = false;
+            if !input_audio_eos {
+                if let Some(sample) = audio_sink.try_pull_sample(gst::ClockTime::from_mseconds(10))
+                {
+                    push_audio_sample(
+                        &sample,
+                        &audio_src,
+                        plan,
+                        audio_mapper,
+                        audio_offset,
+                        &mut audio_samples,
+                    )?;
+                    progressed = true;
+                } else if audio_sink.is_eos() {
+                    input_audio_eos = true;
+                    audio_src
+                        .end_of_stream()
+                        .map_err(|e| MediaError::Pipeline(format!("audio EOS: {e:?}")))?;
+                }
+            }
+            if !input_video_eos {
+                if let Some(sample) = video_sink.try_pull_sample(gst::ClockTime::from_mseconds(10))
+                {
+                    let buffer = sample.buffer().ok_or_else(|| {
+                        MediaError::Pipeline("video sample without buffer".into())
+                    })?;
+                    let pts = buffer.pts().ok_or(MediaError::MissingTimestamp)?;
+                    emit_video_interval(
+                        &mut previous,
+                        pts,
+                        &video_src,
+                        plan,
+                        audio_origin,
+                        common_origin,
+                        &mut video_frames,
+                    )?;
+                    previous = VideoFrame {
+                        buffer: buffer.copy(),
+                        pts,
+                        duration: buffer.duration(),
+                    };
+                    progressed = true;
+                } else if video_sink.is_eos() {
+                    input_video_eos = true;
+                    emit_video_final(
+                        &mut previous,
+                        &video_src,
+                        plan,
+                        audio_origin,
+                        common_origin,
+                        &mut video_frames,
+                    )?;
+                    video_src
+                        .end_of_stream()
+                        .map_err(|e| MediaError::Pipeline(format!("video EOS: {e:?}")))?;
+                }
+            }
+            if input_audio_eos && input_video_eos {
+                break;
+            }
+            if !progressed && bus_error(&input).is_some() {
+                return Err(MediaError::Pipeline(bus_error(&input).unwrap()));
+            }
+        }
+        wait_output_eos(&output_graph.pipeline, cancel)?;
+        stop_pair(&input, &output_graph.pipeline);
+        output
+            .sync_all()
+            .map_err(|e| MediaError::Pipeline(e.to_string()))?;
+        Ok(FinalizedMedia {
+            file: Some(output),
+            audio_samples,
+            video_frames,
+        })
+    }
+}
+
+fn build_input(
+    discovery: &Discovery,
+    mode: AudioMode,
+) -> Result<(gst::Pipeline, gst_app::AppSink, gst_app::AppSink), MediaError> {
+    let pipeline = gst::Pipeline::new();
+    let playbin = gst::ElementFactory::make("playbin")
+        .property("uri", discovery.uri())
+        .property("current-audio", discovery.selected_audio().ordinal as i32)
+        .build()
+        .map_err(|e| MediaError::Pipeline(e.to_string()))?;
+    let audio = gst::ElementFactory::make("appsink")
+        .name("lecturejet-render-audio")
+        .property("emit-signals", false)
+        .property("sync", false)
+        .property("max-buffers", 8u32)
+        .property("drop", false)
+        .build()
+        .map_err(|e| MediaError::Pipeline(e.to_string()))?
+        .downcast::<gst_app::AppSink>()
+        .map_err(|_| MediaError::Pipeline("audio sink type".into()))?;
+    let video = gst::ElementFactory::make("appsink")
+        .name("lecturejet-render-video")
+        .property("emit-signals", false)
+        .property("sync", false)
+        .property("max-buffers", 4u32)
+        .property("drop", false)
+        .build()
+        .map_err(|e| MediaError::Pipeline(e.to_string()))?
+        .downcast::<gst_app::AppSink>()
+        .map_err(|_| MediaError::Pipeline("video sink type".into()))?;
+    let audio_caps = gst::Caps::builder("audio/x-raw")
+        .field("format", "F32LE")
+        .field("layout", "interleaved")
+        .field("rate", SAMPLE_RATE as i32)
+        .field("channels", 1i32)
+        .build();
+    audio.set_caps(Some(&audio_caps));
+    playbin.set_property("audio-sink", &audio);
+    playbin.set_property("video-sink", &video);
+    if mode == AudioMode::DenoisedMono {
+        let filter = gst::ElementFactory::make("audiornnoise")
+            .property("voice-activity-threshold", 0.0f32)
+            .build()
+            .map_err(|e| MediaError::Pipeline(e.to_string()))?;
+        playbin.set_property("audio-filter", &filter);
+    }
+    pipeline
+        .add(&playbin)
+        .map_err(|e| MediaError::Pipeline(e.to_string()))?;
+    Ok((pipeline, audio, video))
+}
+
+struct PipelineShutdown(gst::Pipeline);
+
+impl Drop for PipelineShutdown {
+    fn drop(&mut self) {
+        let _ = self.0.set_state(gst::State::Null);
+    }
+}
+
+struct OutputGraph {
+    pipeline: gst::Pipeline,
+    sources: (gst_app::AppSrc, gst_app::AppSrc),
+}
+
+fn build_output(
+    audio_caps: &gst::CapsRef,
+    video_caps: &gst::CapsRef,
+    fd: i32,
+) -> Result<OutputGraph, MediaError> {
+    let pipeline = gst::Pipeline::new();
+    let audio_src = make_src("audio-input", audio_caps)?;
+    let video_src = make_src("video-input", video_caps)?;
+    let audio_queue = make_element("queue")?;
+    audio_queue.set_property("max-size-buffers", 8u32);
+    let video_queue = make_element("queue")?;
+    video_queue.set_property("max-size-buffers", 4u32);
+    let audio_convert = make_element("audioconvert")?;
+    let opus = make_element("opusenc")?;
+    let vp8 = make_element("vp8enc")?;
+    let mux = make_element("webmmux")?;
+    let sink = make_element("fdsink")?;
+    sink.set_property("fd", fd);
+    pipeline
+        .add_many([
+            audio_src.upcast_ref(),
+            video_src.upcast_ref(),
+            &audio_queue,
+            &video_queue,
+            &audio_convert,
+            &opus,
+            &vp8,
+            &mux,
+            &sink,
+        ])
+        .map_err(|e| MediaError::Pipeline(e.to_string()))?;
+    gst::Element::link_many([
+        audio_src.upcast_ref(),
+        &audio_queue,
+        &audio_convert,
+        &opus,
+        &mux,
+    ])
+    .map_err(|e| MediaError::Pipeline(e.to_string()))?;
+    gst::Element::link_many([video_src.upcast_ref(), &video_queue, &vp8, &mux])
+        .map_err(|e| MediaError::Pipeline(e.to_string()))?;
+    mux.link(&sink)
+        .map_err(|e| MediaError::Pipeline(e.to_string()))?;
+    Ok(OutputGraph {
+        pipeline,
+        sources: (audio_src, video_src),
+    })
+}
+
+fn make_src(name: &str, caps: &gst::CapsRef) -> Result<gst_app::AppSrc, MediaError> {
+    let source = gst::ElementFactory::make("appsrc")
+        .name(name)
+        .property("format", gst::Format::Time)
+        .property("is-live", false)
+        .property("block", false)
+        .property("max-bytes", 2_000_000u64)
+        .build()
+        .map_err(|e| MediaError::Pipeline(e.to_string()))?
+        .downcast::<gst_app::AppSrc>()
+        .map_err(|_| MediaError::Pipeline("appsrc type".into()))?;
+    source.set_caps(Some(&caps.to_owned()));
+    Ok(source)
+}
+
+fn push_audio_sample(
+    sample: &gst::Sample,
+    source: &gst_app::AppSrc,
+    plan: &EditPlan,
+    mapper: TimestampMapper,
+    audio_offset: u64,
+    count: &mut u64,
+) -> Result<(), MediaError> {
+    let buffer = sample
+        .buffer()
+        .ok_or_else(|| MediaError::Pipeline("audio buffer".into()))?;
+    let start = mapper
+        .sample_index(buffer.pts().ok_or(MediaError::MissingTimestamp)?.nseconds() as i128)
+        .ok_or(MediaError::TimestampDiscontinuity)?;
+    let map = buffer
+        .map_readable()
+        .map_err(|_| MediaError::Pipeline("audio map".into()))?;
+    let bytes = map.as_slice();
+    if !bytes.len().is_multiple_of(4) {
+        return Err(MediaError::UnsupportedAudio("unaligned F32 buffer".into()));
+    }
+    let samples = bytes.len() / 4;
+    for interval in plan.intervals() {
+        let begin = interval.source().start().as_u64().max(start);
+        let end = interval.source().end().as_u64().min(start + samples as u64);
+        if begin >= end {
+            continue;
+        }
+        let from = ((begin - start) as usize) * 4;
+        let to = ((end - start) as usize) * 4;
+        let mut out = gst::Buffer::with_size(to - from)
+            .map_err(|_| MediaError::Pipeline("audio buffer".into()))?;
+        {
+            let writable = out
+                .get_mut()
+                .ok_or_else(|| MediaError::Pipeline("audio writable".into()))?;
+            writable.set_pts(gst::ClockTime::from_nseconds(
+                audio_offset
+                    + output_nanos(
+                        plan.source_to_output(SampleIndex48k::new(begin))
+                            .ok_or(MediaError::ArithmeticOverflow)?,
+                    ),
+            ));
+            writable.set_duration(gst::ClockTime::from_nseconds(output_nanos(
+                SampleIndex48k::new(end - begin),
+            )));
+            let mut dst = writable
+                .map_writable()
+                .map_err(|_| MediaError::Pipeline("audio output map".into()))?;
+            dst.as_mut_slice().copy_from_slice(&bytes[from..to]);
+        }
+        source
+            .push_buffer(out)
+            .map_err(|e| MediaError::Pipeline(format!("audio push: {e:?}")))?;
+        *count = count
+            .checked_add(end - begin)
+            .ok_or(MediaError::ArithmeticOverflow)?;
+    }
+    Ok(())
+}
+
+fn emit_video_interval(
+    frame: &mut VideoFrame,
+    next_pts: gst::ClockTime,
+    source: &gst_app::AppSrc,
+    plan: &EditPlan,
+    audio_origin: gst::ClockTime,
+    common_origin: gst::ClockTime,
+    count: &mut u64,
+) -> Result<(), MediaError> {
+    let start = frame.pts.nseconds();
+    let end = next_pts.nseconds();
+    if end <= start {
+        return Err(MediaError::TimestampDiscontinuity);
+    }
+    let audio_start = start.saturating_sub(audio_origin.nseconds());
+    let audio_end = end.saturating_sub(audio_origin.nseconds());
+    let begin = audio_start.saturating_mul(SAMPLE_RATE) / 1_000_000_000;
+    let finish = audio_end.saturating_mul(SAMPLE_RATE) / 1_000_000_000;
+    if finish <= begin {
+        return Ok(());
+    }
+    let mapped_start = map_video_sample(plan, begin)?;
+    let mapped_end = map_video_sample(plan, finish)?;
+    if mapped_end <= mapped_start {
+        return Ok(());
+    }
+    let mut out = frame.buffer.copy();
+    let shifted = start.saturating_sub(common_origin.nseconds());
+    let removed =
+        output_nanos(SampleIndex48k::new(begin)).saturating_sub(output_nanos(mapped_start));
+    let pts = shifted.saturating_sub(removed);
+    let duration = output_nanos(mapped_end) - output_nanos(mapped_start);
+    let writable = out
+        .get_mut()
+        .ok_or_else(|| MediaError::Pipeline("video writable".into()))?;
+    writable.set_pts(gst::ClockTime::from_nseconds(pts));
+    writable.set_duration(gst::ClockTime::from_nseconds(duration));
+    source
+        .push_buffer(out)
+        .map_err(|e| MediaError::Pipeline(format!("video push: {e:?}")))?;
+    *count = count.checked_add(1).ok_or(MediaError::ArithmeticOverflow)?;
+    Ok(())
+}
+
+fn emit_video_final(
+    frame: &mut VideoFrame,
+    source: &gst_app::AppSrc,
+    plan: &EditPlan,
+    audio_origin: gst::ClockTime,
+    common_origin: gst::ClockTime,
+    count: &mut u64,
+) -> Result<(), MediaError> {
+    let duration = frame.duration.ok_or(MediaError::MissingTimestamp)?;
+    let end = frame
+        .pts
+        .nseconds()
+        .checked_add(duration.nseconds())
+        .ok_or(MediaError::ArithmeticOverflow)?;
+    emit_video_interval(
+        frame,
+        gst::ClockTime::from_nseconds(end),
+        source,
+        plan,
+        audio_origin,
+        common_origin,
+        count,
+    )
+}
+
+fn map_video_sample(plan: &EditPlan, sample: u64) -> Result<SampleIndex48k, MediaError> {
+    if sample <= plan.source_end().as_u64() {
+        return plan
+            .source_to_output(SampleIndex48k::new(sample))
+            .ok_or(MediaError::ArithmeticOverflow);
+    }
+    let tail = sample
+        .checked_sub(plan.source_end().as_u64())
+        .ok_or(MediaError::ArithmeticOverflow)?;
+    plan.kept_samples()
+        .checked_add(tail)
+        .map(SampleIndex48k::new)
+        .ok_or(MediaError::ArithmeticOverflow)
+}
+
+fn output_nanos(samples: SampleIndex48k) -> u64 {
+    ((samples.as_u64() as u128 * 1_000_000_000u128) / SAMPLE_RATE as u128) as u64
+}
+
+fn pull_required(
+    sink: &gst_app::AppSink,
+    pipeline: &gst::Pipeline,
+    cancel: &CancelToken,
+    name: &str,
+) -> Result<gst::Sample, MediaError> {
+    loop {
+        if cancel.is_cancelled() {
+            return Err(MediaError::Cancelled);
+        }
+        if let Some(sample) = sink.try_pull_sample(gst::ClockTime::from_mseconds(100)) {
+            return Ok(sample);
+        }
+        if let Some(error) = bus_error(pipeline) {
+            return Err(MediaError::Pipeline(error));
+        }
+        if sink.is_eos() {
+            return Err(MediaError::EndOfStream);
+        }
+        let _ = name;
+    }
+}
+
+fn wait_output_eos(pipeline: &gst::Pipeline, cancel: &CancelToken) -> Result<(), MediaError> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        if cancel.is_cancelled() {
+            return Err(MediaError::Cancelled);
+        }
+        if std::time::Instant::now() >= deadline {
+            return Err(MediaError::Pipeline("output EOS timeout".into()));
+        }
+        if let Some(bus) = pipeline.bus()
+            && let Some(message) = bus.timed_pop(gst::ClockTime::from_mseconds(100))
+        {
+            match message.view() {
+                gst::MessageView::Eos(..) => return Ok(()),
+                gst::MessageView::Error(error) => {
+                    return Err(MediaError::Pipeline(error.error().to_string()));
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+fn bus_error(pipeline: &gst::Pipeline) -> Option<String> {
+    pipeline
+        .bus()
+        .and_then(|bus| bus.timed_pop(gst::ClockTime::ZERO))
+        .and_then(|message| match message.view() {
+            gst::MessageView::Error(error) => Some(error.error().to_string()),
+            _ => None,
+        })
+}
+
+fn stop_pair(input: &gst::Pipeline, output: &gst::Pipeline) {
+    let _ = input.set_state(gst::State::Null);
+    let _ = output.set_state(gst::State::Null);
+}
+
+fn make_element(factory: &str) -> Result<gst::Element, MediaError> {
+    gst::ElementFactory::make(factory)
+        .build()
+        .map_err(|e| MediaError::Pipeline(e.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lecturejet_core::{SampleIndex48k, SampleSpan};
+
+    #[test]
+    fn software_webm_render_finishes_with_real_eos() {
+        if std::env::var_os("LECTUREJET_RENDER").is_none() {
+            eprintln!("skipping software render qualification; set LECTUREJET_RENDER=1");
+            return;
+        }
+        let root = std::env::temp_dir().join(format!("lecturejet-render-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let input = root.join("input.webm");
+        let output = root.join("output.webm");
+        let status = std::process::Command::new("gst-launch-1.0")
+            .args(["-q", "-e", "webmmux", "name=mux", "!", "filesink"])
+            .arg(format!("location={}", input.display()))
+            .args([
+                "videotestsrc",
+                "num-buffers=30",
+                "!",
+                "video/x-raw,framerate=30/1,width=160,height=120",
+                "!",
+                "videoconvert",
+                "!",
+                "vp8enc",
+                "deadline=1",
+                "!",
+                "queue",
+                "!",
+                "mux.",
+            ])
+            .args([
+                "audiotestsrc",
+                "num-buffers=48",
+                "!",
+                "audioconvert",
+                "!",
+                "audioresample",
+                "!",
+                "audio/x-raw,rate=48000,channels=1",
+                "!",
+                "opusenc",
+                "!",
+                "queue",
+                "!",
+                "mux.",
+            ])
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let runtime = Runtime::initialize().unwrap();
+        let discovery = runtime.discover(&input).unwrap();
+        let cut =
+            SampleSpan::new(SampleIndex48k::new(16_000), SampleIndex48k::new(24_000)).unwrap();
+        let plan = EditPlan::from_detected_cuts(SampleIndex48k::new(48_000), &[cut]).unwrap();
+        let file = File::create(&output).unwrap();
+        let result = runtime.render(
+            &discovery,
+            &plan,
+            RenderProfile {
+                output: SoftwareOutput::WebmVp8Opus,
+                audio: AudioMode::Mono,
+            },
+            file,
+            &CancelToken::new(),
+        );
+        let finalized = result.unwrap_or_else(|error| panic!("render failed: {error:?}"));
+        assert_eq!(finalized.audio_samples, 40_000);
+        assert!(finalized.video_frames > 0);
+        let _file = finalized.into_file();
+        assert!(std::fs::metadata(&output).unwrap().len() > 0);
+        let _ = std::fs::remove_dir_all(root);
+    }
+}

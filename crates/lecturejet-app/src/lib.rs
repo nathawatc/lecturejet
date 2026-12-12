@@ -5,8 +5,15 @@ use std::any::TypeId;
 use std::path::Path;
 
 use lecturejet_analysis::{AnalysisError, AnalysisResult, Detector, PcmSpan};
-use lecturejet_core::{EditPlan, SampleIndex48k, SampleSpan, SilencePolicy};
-use lecturejet_media::{AudioMode, CancelToken, MediaError, PcmConsumer, Runtime};
+use lecturejet_core::{
+    CancelToken, CommitGate, EditPlan, SampleIndex48k, SampleSpan, SilencePolicy,
+};
+use lecturejet_media::{
+    AudioMode, CancelToken as MediaCancelToken, MediaError, PcmConsumer, RenderProfile, Runtime,
+};
+use lecturejet_publication::{
+    OpenedInput, PreparedDestination, PublicationError, PublicationOutcome, PublishMode,
+};
 
 pub fn owner_boundary_marker() -> usize {
     let _ = TypeId::of::<lecturejet_media::Discovery>();
@@ -115,3 +122,130 @@ impl PcmConsumer for DetectorConsumer<'_> {
 
 #[allow(dead_code)]
 fn _sample_type_is_domain_only(_: SampleIndex48k) {}
+
+#[cfg(test)]
+mod render_tests {
+    use super::*;
+    use lecturejet_core::SampleIndex48k;
+    use lecturejet_media::{AudioMode, SoftwareOutput};
+
+    #[test]
+    fn render_and_publish_consumes_stage_after_real_eos() {
+        if std::env::var_os("LECTUREJET_RENDER").is_none() {
+            eprintln!("skipping app render qualification; set LECTUREJET_RENDER=1");
+            return;
+        }
+        let root =
+            std::env::temp_dir().join(format!("lecturejet-app-render-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let input = root.join("input.webm");
+        let output = root.join("output.webm");
+        let status = std::process::Command::new("gst-launch-1.0")
+            .args(["-q", "-e", "webmmux", "name=mux", "!", "filesink"])
+            .arg(format!("location={}", input.display()))
+            .args([
+                "videotestsrc",
+                "num-buffers=12",
+                "!",
+                "video/x-raw,framerate=24/1,width=160,height=120",
+                "!",
+                "videoconvert",
+                "!",
+                "vp8enc",
+                "deadline=1",
+                "!",
+                "queue",
+                "!",
+                "mux.",
+            ])
+            .args([
+                "audiotestsrc",
+                "num-buffers=24",
+                "!",
+                "audioconvert",
+                "!",
+                "audioresample",
+                "!",
+                "audio/x-raw,rate=48000,channels=1",
+                "!",
+                "opusenc",
+                "!",
+                "queue",
+                "!",
+                "mux.",
+            ])
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let end = SampleIndex48k::new(48_000);
+        let plan = EditPlan::from_detected_cuts(end, &[]).unwrap();
+        let cancel = CancelToken::new();
+        let result = render_and_publish(
+            &input,
+            &output,
+            &plan,
+            RenderProfile {
+                output: SoftwareOutput::WebmVp8Opus,
+                audio: AudioMode::Mono,
+            },
+            &cancel,
+            &CommitGate::new(),
+        )
+        .unwrap();
+        assert_eq!(
+            result.disposition,
+            lecturejet_publication::PublicationDisposition::PublishedDurable
+        );
+        assert!(std::fs::metadata(&output).unwrap().len() > 0);
+        let _ = std::fs::remove_dir_all(root);
+    }
+}
+
+#[derive(Debug)]
+pub enum RenderError {
+    Media(MediaError),
+    Publication(PublicationError),
+    InputChanged,
+}
+
+impl From<MediaError> for RenderError {
+    fn from(value: MediaError) -> Self {
+        Self::Media(value)
+    }
+}
+impl From<PublicationError> for RenderError {
+    fn from(value: PublicationError) -> Self {
+        Self::Publication(value)
+    }
+}
+
+/// Executes a qualified software render into a private stage and publishes only after EOS,
+/// output sync, and the final input identity check have succeeded.
+pub fn render_and_publish(
+    input: &Path,
+    destination: &Path,
+    plan: &EditPlan,
+    profile: RenderProfile,
+    cancel: &MediaCancelToken,
+    gate: &CommitGate,
+) -> Result<PublicationOutcome, RenderError> {
+    let opened = OpenedInput::open(input)?;
+    let runtime = Runtime::initialize()?;
+    let discovery = runtime.discover(input)?;
+    if !opened.unchanged()? {
+        return Err(RenderError::InputChanged);
+    }
+    let stage = PreparedDestination::prepare(destination, PublishMode::NoReplace)?.stage()?;
+    let sealed = stage.write_and_seal(|file| {
+        let finalized = runtime
+            .render(&discovery, plan, profile, file, cancel)
+            .map_err(|error| PublicationError::Writer(error.to_string()))?;
+        Ok(finalized.into_file())
+    })?;
+    if !opened.unchanged()? {
+        sealed.discard();
+        return Err(RenderError::InputChanged);
+    }
+    Ok(sealed.publish(gate, cancel)?)
+}
