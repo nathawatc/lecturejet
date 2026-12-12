@@ -11,8 +11,9 @@ pub use args::{
 };
 pub use config::{
     ConfigAnalysis, ConfigFile, ConfigRender, ResolvedAnalysis, ResolvedCommon, ResolvedProfile,
-    ResolvedRender, parse_config, resolve_common, resolve_doctor, resolve_render,
-    resolve_render_for_output, validate_options, validate_profile,
+    ResolvedRender, container_from_extension, parse_config, resolve_common, resolve_doctor,
+    resolve_render, resolve_render_for_output, validate_options, validate_output_container,
+    validate_profile,
 };
 pub use report::{AnalysisReport, Diagnostic, ProbeReport, Report, encode_report};
 
@@ -132,5 +133,21 @@ mod tests {
             vaapi_device: None,
         };
         assert!(validate_profile(&profile).is_err());
+    }
+
+    #[test]
+    fn validate_output_container_rejects_mismatched_extension() {
+        assert!(
+            validate_output_container(Container::Mkv, Some(std::path::Path::new("lecture.mkv")))
+                .is_ok()
+        );
+        assert!(
+            validate_output_container(Container::Webm, Some(std::path::Path::new("lecture.mp4")))
+                .is_err()
+        );
+        assert!(
+            validate_output_container(Container::Webm, Some(std::path::Path::new("lecture.out")))
+                .is_ok()
+        );
     }
 }

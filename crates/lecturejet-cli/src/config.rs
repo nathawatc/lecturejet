@@ -121,13 +121,8 @@ pub fn resolve_render_for_output(
     explicit_output: Option<&std::path::Path>,
 ) -> Result<ResolvedRender, String> {
     let inferred = explicit_output.and_then(container_from_extension);
-    if let (Some(explicit), Some(ext_container)) = (raw.profile.container, inferred)
-        && explicit != ext_container
-    {
-        return Err(format!(
-            "output extension conflicts with --container {:?}; omit --container or use a matching extension",
-            explicit
-        ));
+    if let Some(explicit) = raw.profile.container {
+        validate_output_container(explicit, explicit_output)?;
     }
     let mut profile = resolve_profile(&raw.profile, config);
     if raw.profile.container.is_none()
@@ -154,7 +149,22 @@ pub fn resolve_render_for_output(
     Ok(options)
 }
 
-fn container_from_extension(path: &std::path::Path) -> Option<Container> {
+pub fn validate_output_container(
+    container: Container,
+    output: Option<&std::path::Path>,
+) -> Result<(), String> {
+    if let Some(ext_container) = output.and_then(container_from_extension)
+        && container != ext_container
+    {
+        return Err(format!(
+            "output extension conflicts with --container {:?}; omit --container or use a matching extension",
+            container
+        ));
+    }
+    Ok(())
+}
+
+pub fn container_from_extension(path: &std::path::Path) -> Option<Container> {
     let ext = path.extension()?.to_str()?.to_ascii_lowercase();
     match ext.as_str() {
         "mp4" => Some(Container::Mp4),

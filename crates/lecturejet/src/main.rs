@@ -552,16 +552,22 @@ fn render(
                 .and_then(|text| lecturejet_cli::parse_config(&text))
         })
         .transpose()?;
-    let mut options =
-        lecturejet_cli::resolve_render_for_output(options, config.as_ref(), explicit_output)?;
     if options.in_place && explicit_output.is_some() {
         return Err("--in-place cannot be combined with an output path".into());
     }
+    let pinned_output = if options.in_place {
+        Some(input)
+    } else {
+        explicit_output
+    };
+    let mut options =
+        lecturejet_cli::resolve_render_for_output(options, config.as_ref(), pinned_output)?;
     if !options.interactive && !options.non_interactive && lecturejet_ui::terminals_usable() {
         options.interactive = true;
     }
     if options.interactive {
-        wizard(&mut options)?;
+        wizard(&mut options, pinned_output)?;
+        lecturejet_cli::validate_output_container(options.container, pinned_output)?;
         lecturejet_cli::validate_options(&options)?;
     }
 
@@ -835,7 +841,7 @@ fn render_stage_label(profile: &RenderProfile) -> &'static str {
     }
 }
 
-fn wizard(options: &mut ResolvedRender) -> Result<(), CliError> {
+fn wizard(options: &mut ResolvedRender, pinned_output: Option<&Path>) -> Result<(), CliError> {
     let va_nodes = discover_vaapi_devices();
     let va_summary = options
         .vaapi_device
@@ -843,16 +849,20 @@ fn wizard(options: &mut ResolvedRender) -> Result<(), CliError> {
         .map(|p| p.display().to_string())
         .or_else(|| va_nodes.first().map(|p| p.display().to_string()));
 
-    let container_default = match options.container {
-        lecturejet_cli::Container::Mp4 => 0,
-        lecturejet_cli::Container::Mkv => 1,
-        lecturejet_cli::Container::Webm => 2,
-    };
-    options.container = match select("Container", &["mp4", "mkv", "webm"], container_default)? {
-        0 => lecturejet_cli::Container::Mp4,
-        1 => lecturejet_cli::Container::Mkv,
-        _ => lecturejet_cli::Container::Webm,
-    };
+    if let Some(locked) = pinned_output.and_then(lecturejet_cli::container_from_extension) {
+        options.container = locked;
+    } else {
+        let container_default = match options.container {
+            lecturejet_cli::Container::Mp4 => 0,
+            lecturejet_cli::Container::Mkv => 1,
+            lecturejet_cli::Container::Webm => 2,
+        };
+        options.container = match select("Container", &["mp4", "mkv", "webm"], container_default)? {
+            0 => lecturejet_cli::Container::Mp4,
+            1 => lecturejet_cli::Container::Mkv,
+            _ => lecturejet_cli::Container::Webm,
+        };
+    }
 
     if options.container == lecturejet_cli::Container::Webm {
         let codec_default = match options.video_codec {
@@ -889,21 +899,33 @@ fn wizard(options: &mut ResolvedRender) -> Result<(), CliError> {
         Some(node) => format!("require (VAAPI: {node})"),
         None => "require (no VAAPI device detected)".to_owned(),
     };
-    let hw_default = match options.hardware {
-        lecturejet_cli::HardwarePolicy::Prefer => 0,
-        lecturejet_cli::HardwarePolicy::Require => 1,
-        lecturejet_cli::HardwarePolicy::Off => 2,
-    };
-    let hw_labels = [
-        prefer_label.as_str(),
-        require_label.as_str(),
-        "off (software)",
-    ];
-    options.hardware = match select("Hardware", &hw_labels, hw_default)? {
-        0 => lecturejet_cli::HardwarePolicy::Prefer,
-        1 => lecturejet_cli::HardwarePolicy::Require,
-        _ => lecturejet_cli::HardwarePolicy::Off,
-    };
+    if options.video_codec == lecturejet_cli::VideoCodec::Hevc {
+        let hw_default = usize::from(options.hardware == lecturejet_cli::HardwarePolicy::Require);
+        let hw_labels = [prefer_label.as_str(), require_label.as_str()];
+        options.hardware = match select("Hardware", &hw_labels, hw_default)? {
+            1 => lecturejet_cli::HardwarePolicy::Require,
+            _ => lecturejet_cli::HardwarePolicy::Prefer,
+        };
+    } else {
+        let hw_default = match options.hardware {
+            lecturejet_cli::HardwarePolicy::Prefer => 0,
+            lecturejet_cli::HardwarePolicy::Require => 1,
+            lecturejet_cli::HardwarePolicy::Off => 2,
+        };
+        let hw_labels = [
+            prefer_label.as_str(),
+            require_label.as_str(),
+            "off (software)",
+        ];
+        options.hardware = match select("Hardware", &hw_labels, hw_default)? {
+            0 => lecturejet_cli::HardwarePolicy::Prefer,
+            1 => lecturejet_cli::HardwarePolicy::Require,
+            _ => {
+                options.vaapi_device = None;
+                lecturejet_cli::HardwarePolicy::Off
+            }
+        };
+    }
 
     let rnnoise_default = usize::from(options.analysis.rnnoise);
     options.analysis.rnnoise = select("RNNoise denoising", &["Off", "On"], rnnoise_default)? == 1;
