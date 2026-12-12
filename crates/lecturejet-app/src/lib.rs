@@ -220,8 +220,60 @@ impl From<PublicationError> for RenderError {
     }
 }
 
-/// Executes a qualified software render into a private stage and publishes only after EOS,
-/// output sync, and the final input identity check have succeeded.
+/// An opaque, single-input render proof. The input identity, selected stream discovery,
+/// immutable plan, and output profile cannot be substituted between preparation and execution.
+#[derive(Debug)]
+pub struct PreparedRender {
+    opened: OpenedInput,
+    discovery: lecturejet_media::Discovery,
+    plan: EditPlan,
+    profile: RenderProfile,
+}
+
+impl PreparedRender {
+    pub fn prepare(
+        input: &Path,
+        plan: &EditPlan,
+        profile: RenderProfile,
+    ) -> Result<Self, RenderError> {
+        let opened = OpenedInput::open(input)?;
+        let runtime = Runtime::initialize()?;
+        let discovery = runtime.discover(opened.path())?;
+        if !opened.unchanged()? {
+            return Err(RenderError::InputChanged);
+        }
+        Ok(Self {
+            opened,
+            discovery,
+            plan: plan.clone(),
+            profile,
+        })
+    }
+
+    pub fn render_and_publish(
+        self,
+        destination: &Path,
+        cancel: &MediaCancelToken,
+        gate: &CommitGate,
+    ) -> Result<PublicationOutcome, RenderError> {
+        let runtime = Runtime::initialize()?;
+        let stage = PreparedDestination::prepare(destination, PublishMode::NoReplace)?.stage()?;
+        let sealed = stage.write_and_seal(|file| {
+            let finalized = runtime
+                .render(&self.discovery, &self.plan, self.profile, file, cancel)
+                .map_err(|error| PublicationError::Writer(error.to_string()))?;
+            Ok(finalized.into_file())
+        })?;
+        if !self.opened.unchanged()? {
+            sealed.discard();
+            return Err(RenderError::InputChanged);
+        }
+        Ok(sealed.publish(gate, cancel)?)
+    }
+}
+
+/// Prepares and executes a qualified software render into a private stage, publishing only after
+/// EOS, output sync, and the final input identity check have succeeded.
 pub fn render_and_publish(
     input: &Path,
     destination: &Path,
@@ -230,22 +282,5 @@ pub fn render_and_publish(
     cancel: &MediaCancelToken,
     gate: &CommitGate,
 ) -> Result<PublicationOutcome, RenderError> {
-    let opened = OpenedInput::open(input)?;
-    let runtime = Runtime::initialize()?;
-    let discovery = runtime.discover(input)?;
-    if !opened.unchanged()? {
-        return Err(RenderError::InputChanged);
-    }
-    let stage = PreparedDestination::prepare(destination, PublishMode::NoReplace)?.stage()?;
-    let sealed = stage.write_and_seal(|file| {
-        let finalized = runtime
-            .render(&discovery, plan, profile, file, cancel)
-            .map_err(|error| PublicationError::Writer(error.to_string()))?;
-        Ok(finalized.into_file())
-    })?;
-    if !opened.unchanged()? {
-        sealed.discard();
-        return Err(RenderError::InputChanged);
-    }
-    Ok(sealed.publish(gate, cancel)?)
+    PreparedRender::prepare(input, plan, profile)?.render_and_publish(destination, cancel, gate)
 }

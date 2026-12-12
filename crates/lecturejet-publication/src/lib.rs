@@ -73,6 +73,7 @@ pub struct OpenedInput {
     path: PathBuf,
     identity: InputIdentity,
     len: u64,
+    modified: Option<std::time::SystemTime>,
 }
 
 impl OpenedInput {
@@ -90,6 +91,7 @@ impl OpenedInput {
             path: path.to_owned(),
             identity: InputIdentity::from_metadata(&metadata),
             len: metadata.len(),
+            modified: metadata.modified().ok(),
         })
     }
     pub fn identity(&self) -> InputIdentity {
@@ -111,7 +113,8 @@ impl OpenedInput {
         let metadata = self.file.metadata()?;
         Ok(metadata.is_file()
             && InputIdentity::from_metadata(&metadata) == self.identity
-            && metadata.len() == self.len)
+            && metadata.len() == self.len
+            && metadata.modified().ok() == self.modified)
     }
 }
 
@@ -336,6 +339,20 @@ mod tests {
             PublicationDisposition::PublishedDurable
         );
         assert_eq!(fs::read(&destination).unwrap(), b"complete");
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn same_size_input_mutation_is_rejected() {
+        let root = std::env::temp_dir().join(format!("lecturejet-pub-race-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let input = root.join("input");
+        fs::write(&input, b"before").unwrap();
+        let opened = OpenedInput::open(&input).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        fs::write(&input, b"after!").unwrap();
+        assert!(!opened.unchanged().unwrap());
         let _ = fs::remove_dir_all(root);
     }
 
