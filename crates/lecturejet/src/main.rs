@@ -346,16 +346,17 @@ fn policy(options: ResolvedAnalysis) -> Result<SilencePolicy, String> {
     SilencePolicy::new(options.threshold, options.min_silence, options.margin)
         .ok_or_else(|| "invalid analysis policy".into())
 }
+fn load_config(path: Option<&Path>) -> Result<Option<lecturejet_cli::ConfigFile>, String> {
+    path.map(|path| {
+        std::fs::read_to_string(path)
+            .map_err(|error| error.to_string())
+            .and_then(|text| lecturejet_cli::parse_config(&text))
+    })
+    .transpose()
+}
+
 fn analyze(input: &Path, options: lecturejet_cli::CommonOptions) -> Result<(), CliError> {
-    let config = options
-        .config
-        .as_deref()
-        .map(|path| {
-            std::fs::read_to_string(path)
-                .map_err(|error| error.to_string())
-                .and_then(|text| lecturejet_cli::parse_config(&text))
-        })
-        .transpose()?;
+    let config = load_config(options.config.as_deref())?;
     let options = lecturejet_cli::resolve_common(options, config.as_ref())?;
     let mut progress = Progress::new(ui_progress_mode(options.progress, options.format));
     progress.phase("discovery");
@@ -453,15 +454,7 @@ fn probe(input: &Path, format: OutputFormat, check_render: bool) -> Result<(), S
     Ok(())
 }
 fn doctor(options: DoctorOptions) -> Result<(), String> {
-    let config = options
-        .config
-        .as_deref()
-        .map(|path| {
-            std::fs::read_to_string(path)
-                .map_err(|error| error.to_string())
-                .and_then(|text| lecturejet_cli::parse_config(&text))
-        })
-        .transpose()?;
+    let config = load_config(options.config.as_deref())?;
     let (profile, format) = lecturejet_cli::resolve_doctor(options.clone(), config.as_ref())?;
     let runtime = Runtime::initialize().map_err(|e| format!("GStreamer unavailable: {e}"))?;
     let mut checks = Vec::new();
@@ -560,15 +553,7 @@ fn render(
     explicit_output: Option<&Path>,
     options: lecturejet_cli::RenderOptions,
 ) -> Result<i32, CliError> {
-    let config = options
-        .config
-        .as_deref()
-        .map(|path| {
-            std::fs::read_to_string(path)
-                .map_err(|error| error.to_string())
-                .and_then(|text| lecturejet_cli::parse_config(&text))
-        })
-        .transpose()?;
+    let config = load_config(options.config.as_deref())?;
     if options.in_place && explicit_output.is_some() {
         return Err("--in-place cannot be combined with an output path".into());
     }
