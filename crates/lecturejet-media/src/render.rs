@@ -337,6 +337,9 @@ impl Runtime {
             wait_output_eos(&output_graph.pipeline, cancel)?;
         }
         stop_pair(&input, &output_graph.pipeline);
+        if video_frames == 0 {
+            return Err(MediaError::NoVideoStream);
+        }
         output
             .sync_all()
             .map_err(|e| MediaError::Pipeline(e.to_string()))?;
