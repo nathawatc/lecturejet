@@ -6,8 +6,8 @@ mod report;
 
 pub use args::{
     AnalysisOptions, Arguments, AudioChoice, Command, CommonOptions, Container, DoctorOptions,
-    HardwarePolicy, OutputFormat, OutputOptions, ProfileOptions, ProgressMode, RenderOptions,
-    VideoCodec,
+    DoctorOutputOptions, HardwarePolicy, OutputFormat, OutputOptions, ProfileOptions, ProgressMode,
+    RenderOptions, VideoCodec,
 };
 pub use config::{
     ConfigAnalysis, ConfigFile, ConfigRender, ResolvedAnalysis, ResolvedCommon, ResolvedProfile,

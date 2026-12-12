@@ -116,11 +116,19 @@ pub struct CommonOptions {
 }
 
 #[derive(Clone, Debug, Args)]
+pub struct DoctorOutputOptions {
+    #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
+    pub format: OutputFormat,
+    #[arg(short, long)]
+    pub verbose: bool,
+}
+
+#[derive(Clone, Debug, Args)]
 pub struct DoctorOptions {
     #[command(flatten)]
     pub profile: ProfileOptions,
     #[command(flatten)]
-    pub output: OutputOptions,
+    pub output: DoctorOutputOptions,
     #[arg(long)]
     pub config: Option<PathBuf>,
     #[arg(long)]
