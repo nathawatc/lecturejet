@@ -47,6 +47,7 @@ pub fn identity_epoch(identity: InputIdentity) -> lecturejet_core::SourceTime {
 pub enum PublicationError {
     Io(io::Error),
     NotRegularInput,
+    DestinationExists,
     DestinationHasUnsupportedType,
     InputChanged,
     Cancelled,
@@ -138,25 +139,54 @@ pub struct PreparedDestination {
     stage_dir: PathBuf,
 }
 
+pub fn same_file_identity(input: &Path, destination: &Path) -> Result<bool, PublicationError> {
+    let input_meta = fs::metadata(input)?;
+    let dest_meta = match fs::metadata(destination) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(PublicationError::Io(error)),
+    };
+    Ok(InputIdentity::from_metadata(&input_meta) == InputIdentity::from_metadata(&dest_meta))
+}
+
+fn normalized_parent(path: &Path) -> Result<&Path, PublicationError> {
+    let parent = path.parent().ok_or(PublicationError::InvalidDestination)?;
+    if parent.as_os_str().is_empty() {
+        Ok(Path::new("."))
+    } else {
+        Ok(parent)
+    }
+}
+
+pub fn preflight_destination(path: &Path, mode: PublishMode) -> Result<(), PublicationError> {
+    let parent = normalized_parent(path)?;
+    let _leaf = path
+        .file_name()
+        .and_then(|v| v.to_str())
+        .ok_or(PublicationError::InvalidDestination)?;
+    if !parent.is_dir() {
+        return Err(PublicationError::InvalidDestination);
+    }
+    if let Ok(metadata) = fs::symlink_metadata(path) {
+        if metadata.file_type().is_symlink() || metadata.is_dir() {
+            return Err(PublicationError::DestinationHasUnsupportedType);
+        }
+        if mode == PublishMode::NoReplace {
+            return Err(PublicationError::DestinationExists);
+        }
+    }
+    Ok(())
+}
+
 impl PreparedDestination {
     pub fn prepare(path: &Path, mode: PublishMode) -> Result<Self, PublicationError> {
-        let parent = path
-            .parent()
-            .ok_or(PublicationError::InvalidDestination)?
-            .to_owned();
+        preflight_destination(path, mode)?;
+        let parent = normalized_parent(path)?.to_owned();
         let leaf = path
             .file_name()
             .and_then(|v| v.to_str())
             .ok_or(PublicationError::InvalidDestination)?
             .to_owned();
-        if !parent.is_dir() {
-            return Err(PublicationError::InvalidDestination);
-        }
-        if let Ok(metadata) = fs::symlink_metadata(path)
-            && (metadata.file_type().is_symlink() || metadata.is_dir())
-        {
-            return Err(PublicationError::DestinationHasUnsupportedType);
-        }
         let id = STAGE_SEQUENCE.fetch_add(1, Ordering::Relaxed);
         let stage_dir = parent.join(format!(".lecturejet-stage-{}-{id}", std::process::id()));
         fs::create_dir(&stage_dir)?;
@@ -369,6 +399,23 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(2));
         fs::write(&input, b"after!").unwrap();
         assert!(!opened.unchanged().unwrap());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn preflight_rejects_existing_destination_in_no_replace_mode() {
+        let root = std::env::temp_dir().join(format!("lecturejet-pub-pre-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let destination = root.join("existing.mp4");
+        fs::write(&destination, b"existing").unwrap();
+        assert!(matches!(
+            preflight_destination(&destination, PublishMode::NoReplace),
+            Err(PublicationError::DestinationExists)
+        ));
+        assert!(preflight_destination(&destination, PublishMode::Replace).is_ok());
+        assert!(same_file_identity(&destination, &destination).unwrap());
+        assert!(!same_file_identity(&destination, &root.join("missing.mp4")).unwrap());
         let _ = fs::remove_dir_all(root);
     }
 
