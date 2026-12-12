@@ -140,30 +140,14 @@ struct WorkflowProgress<'a> {
 }
 
 impl<'a> WorkflowProgress<'a> {
-    fn for_analyze(progress: &'a mut Progress) -> Self {
+    fn new(progress: &'a mut Progress, render_workflow: bool) -> Self {
         let now = std::time::Instant::now();
         Self {
             progress,
             analyze_total: None,
             render_total: None,
             render_stage: "render",
-            render_workflow: false,
-            cut_ends: Vec::new(),
-            stage_start: now,
-            last_update: now,
-            last_media_secs: 0.0,
-            smoothed_speed: 0.0,
-        }
-    }
-
-    fn for_render(progress: &'a mut Progress) -> Self {
-        let now = std::time::Instant::now();
-        Self {
-            progress,
-            analyze_total: None,
-            render_total: None,
-            render_stage: "render",
-            render_workflow: true,
+            render_workflow,
             cut_ends: Vec::new(),
             stage_start: now,
             last_update: now,
@@ -373,7 +357,7 @@ fn analyze(input: &Path, options: lecturejet_cli::CommonOptions) -> Result<(), C
         AudioMode::Mono
     };
     let output = {
-        let mut sink = WorkflowProgress::for_analyze(&mut progress);
+        let mut sink = WorkflowProgress::new(&mut progress, false);
         AnalysisJob::new(policy(options.analysis).map_err(CliError::usage)?)
             .analyze_with_progress(input, audio, &cancel, Some(&mut sink))
             .map_err(map_analyze_error)?
@@ -634,14 +618,11 @@ fn render(
         AudioMode::Mono
     };
     let analysis = {
-        let mut sink = WorkflowProgress::for_render(&mut progress);
+        let mut sink = WorkflowProgress::new(&mut progress, true);
         AnalysisJob::new(policy(options.analysis).map_err(CliError::usage)?)
             .analyze_with_progress(input, audio, &cancel, Some(&mut sink))
             .map_err(map_analyze_error)?
     };
-    if analysis.discovery.video_stream_count() == 0 {
-        return Err("input has no video stream".into());
-    }
     let profile = select_render_profile(&options, audio, &analysis)?;
     let source_end = analysis.plan.source_end().as_u64();
     let observed_samples = analysis
@@ -686,7 +667,7 @@ fn render(
         Some(20),
     );
     let outcome = {
-        let mut sink = WorkflowProgress::for_render(&mut progress);
+        let mut sink = WorkflowProgress::new(&mut progress, true);
         sink.start_render_stage(render_stage, source_end, cut_ends);
         prepared
             .render_and_publish_with_progress(

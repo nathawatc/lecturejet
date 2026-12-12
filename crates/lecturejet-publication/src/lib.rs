@@ -102,18 +102,6 @@ impl OpenedInput {
             modified: metadata.modified().ok(),
         })
     }
-    pub fn identity(&self) -> InputIdentity {
-        self.identity
-    }
-    pub fn path(&self) -> &Path {
-        &self.path
-    }
-    pub fn len(&self) -> u64 {
-        self.len
-    }
-    pub fn is_empty(&self) -> bool {
-        self.len == 0
-    }
     pub fn file(&self) -> &File {
         &self.file
     }
