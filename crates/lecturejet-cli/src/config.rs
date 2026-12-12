@@ -112,7 +112,29 @@ pub fn resolve_render(
     raw: RenderOptions,
     config: Option<&ConfigFile>,
 ) -> Result<ResolvedRender, String> {
-    let profile = resolve_profile(&raw.profile, config);
+    resolve_render_for_output(raw, config, None)
+}
+
+pub fn resolve_render_for_output(
+    raw: RenderOptions,
+    config: Option<&ConfigFile>,
+    explicit_output: Option<&std::path::Path>,
+) -> Result<ResolvedRender, String> {
+    let inferred = explicit_output.and_then(container_from_extension);
+    if let (Some(explicit), Some(ext_container)) = (raw.profile.container, inferred)
+        && explicit != ext_container
+    {
+        return Err(format!(
+            "output extension conflicts with --container {:?}; omit --container or use a matching extension",
+            explicit
+        ));
+    }
+    let mut profile = resolve_profile(&raw.profile, config);
+    if raw.profile.container.is_none()
+        && let Some(ext_container) = inferred
+    {
+        profile.container = ext_container;
+    }
     let options = ResolvedRender {
         analysis: analysis(&raw.analysis, config),
         audio: profile.audio,
@@ -130,6 +152,16 @@ pub fn resolve_render(
     };
     validate_options(&options)?;
     Ok(options)
+}
+
+fn container_from_extension(path: &std::path::Path) -> Option<Container> {
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    match ext.as_str() {
+        "mp4" => Some(Container::Mp4),
+        "mkv" => Some(Container::Mkv),
+        "webm" => Some(Container::Webm),
+        _ => None,
+    }
 }
 
 fn resolve_profile(raw: &ProfileOptions, config: Option<&ConfigFile>) -> ResolvedProfile {

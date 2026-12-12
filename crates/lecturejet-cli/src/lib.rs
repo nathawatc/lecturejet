@@ -11,8 +11,8 @@ pub use args::{
 };
 pub use config::{
     ConfigAnalysis, ConfigFile, ConfigRender, ResolvedAnalysis, ResolvedCommon, ResolvedProfile,
-    ResolvedRender, parse_config, resolve_common, resolve_doctor, resolve_render, validate_options,
-    validate_profile,
+    ResolvedRender, parse_config, resolve_common, resolve_doctor, resolve_render,
+    resolve_render_for_output, validate_options, validate_profile,
 };
 pub use report::{AnalysisReport, Diagnostic, ProbeReport, Report, encode_report};
 
@@ -79,6 +79,46 @@ mod tests {
                 .analysis
                 .threshold,
             -20.0
+        );
+    }
+
+    #[test]
+    fn output_extension_infers_container_and_rejects_conflicts() {
+        let base = RenderOptions {
+            analysis: AnalysisOptions {
+                threshold: None,
+                min_silence: None,
+                margin: None,
+                rnnoise: None,
+            },
+            profile: ProfileOptions {
+                audio: None,
+                container: None,
+                video_codec: None,
+                hardware: None,
+                vaapi_device: None,
+            },
+            in_place: false,
+            force: false,
+            interactive: false,
+            non_interactive: true,
+            output: OutputOptions {
+                format: OutputFormat::Text,
+                progress: ProgressMode::Off,
+                verbose: false,
+            },
+            config: None,
+        };
+        let resolved =
+            resolve_render_for_output(base.clone(), None, Some(std::path::Path::new("out.MKV")))
+                .unwrap();
+        assert_eq!(resolved.container, Container::Mkv);
+
+        let mut conflict = base;
+        conflict.profile.container = Some(Container::Mp4);
+        assert!(
+            resolve_render_for_output(conflict, None, Some(std::path::Path::new("out.mkv")))
+                .is_err()
         );
     }
 }
