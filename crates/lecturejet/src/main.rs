@@ -52,6 +52,7 @@ fn cancel_token() -> CancelToken {
     let cancel = CancelToken::new();
     let requested = Arc::new(AtomicBool::new(false));
     let _ = signal_hook::flag::register(signal_hook::consts::SIGINT, Arc::clone(&requested));
+    let _ = signal_hook::flag::register(signal_hook::consts::SIGTERM, Arc::clone(&requested));
     let watcher = cancel.clone();
     std::thread::spawn(move || {
         while !requested.load(Ordering::Acquire) && !watcher.is_cancelled() {
@@ -329,7 +330,9 @@ fn render(
         audio,
         vaapi_device: None,
     };
-    let profile = if let Some(candidate_output) = va_output {
+    let profile = if options.hardware == lecturejet_cli::HardwarePolicy::Off {
+        software_profile
+    } else if let Some(candidate_output) = va_output {
         let candidate = RenderProfile {
             output: candidate_output,
             audio,
@@ -354,14 +357,15 @@ fn render(
     } else {
         software_profile
     };
-    let prepared = PreparedRender::prepare(input, &analysis.plan, profile)
+    let kept_samples = analysis.plan.kept_samples();
+    let prepared = PreparedRender::from_analysis(analysis, profile)
         .map_err(|e| format!("render preparation failed: {e:?}"))?;
     let mode = if options.in_place || options.force {
         PublishMode::Replace
     } else {
         PublishMode::NoReplace
     };
-    progress.dashboard("render", 0, Some(analysis.plan.kept_samples()), "starting");
+    progress.dashboard("render", 0, Some(kept_samples), "starting");
     progress.phase("render");
     let outcome = prepared
         .render_and_publish_with_mode(&destination, mode, &cancel, &CommitGate::new())

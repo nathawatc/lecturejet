@@ -2,6 +2,8 @@
 
 use std::any::TypeId;
 #[cfg(unix)]
+use std::os::fd::AsRawFd;
+#[cfg(unix)]
 use std::os::unix::fs::FileTypeExt;
 use std::path::Path;
 
@@ -60,6 +62,7 @@ pub enum MediaError {
     TimestampDiscontinuity,
     NonFiniteSample,
     ArithmeticOverflow,
+    TooManyCuts,
     VaapiUnavailable,
     VaapiDevice(String),
 }
@@ -246,6 +249,27 @@ impl Runtime {
         let uri = gst::glib::filename_to_uri(path, None)
             .map_err(|e| MediaError::Discovery(e.to_string()))?
             .to_string();
+        self.discover_uri(uri)
+    }
+
+    /// Discovers through the already-open input descriptor, so pathname replacement cannot
+    /// redirect a later media pass to a different inode.
+    #[cfg(unix)]
+    pub fn discover_file(&self, file: &std::fs::File) -> Result<Discovery, MediaError> {
+        let metadata = file
+            .metadata()
+            .map_err(|e| MediaError::Discovery(e.to_string()))?;
+        if !metadata.is_file() {
+            return Err(MediaError::NotRegularFile);
+        }
+        let fd_path = Path::new(&format!("/proc/self/fd/{}", file.as_raw_fd())).to_owned();
+        let uri = gst::glib::filename_to_uri(&fd_path, None)
+            .map_err(|e| MediaError::Discovery(e.to_string()))?
+            .to_string();
+        self.discover_uri(uri)
+    }
+
+    fn discover_uri(&self, uri: String) -> Result<Discovery, MediaError> {
         let discoverer = pbutils::Discoverer::new(gst::ClockTime::from_seconds(30))
             .map_err(|e| MediaError::Discovery(e.to_string()))?;
         let info = discoverer

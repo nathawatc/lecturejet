@@ -5,6 +5,7 @@ use std::num::NonZeroU64;
 pub const NANOS_PER_SECOND: u64 = 1_000_000_000;
 pub const SAMPLE_RATE: u64 = 48_000;
 pub const MAX_SOURCE_NANOS: u64 = 7 * 24 * 60 * 60 * NANOS_PER_SECOND;
+pub const MAX_SOURCE_SAMPLES: u64 = MAX_SOURCE_NANOS / NANOS_PER_SECOND * SAMPLE_RATE;
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub struct SourceTime(u64);
@@ -219,6 +220,9 @@ impl EditPlan {
         if source_end.as_u64() == 0 {
             return Err(PlanError::EmptyExtent);
         }
+        if source_end.as_u64() > MAX_SOURCE_SAMPLES {
+            return Err(PlanError::ArithmeticOverflow);
+        }
         if cuts.len() > Self::MAX_CUTS {
             return Err(PlanError::TooManyCuts);
         }
@@ -398,6 +402,14 @@ mod tests {
             20
         );
     }
+    #[test]
+    fn plan_rejects_extent_beyond_checked_duration_bound() {
+        assert_eq!(
+            EditPlan::from_detected_cuts(SampleIndex48k::new(MAX_SOURCE_SAMPLES + 1), &[]),
+            Err(PlanError::ArithmeticOverflow)
+        );
+    }
+
     #[test]
     fn sample_conversion_uses_wide_intermediate() {
         let t = SourceTime::from_nanos(MAX_SOURCE_NANOS).unwrap();

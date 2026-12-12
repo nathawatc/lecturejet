@@ -543,6 +543,28 @@ fn emit_video_interval(
     if end <= start {
         return Err(MediaError::TimestampDiscontinuity);
     }
+    // Video may legitimately begin before the first audio sample. It is outside the
+    // audio edit coordinate space, but must remain in the output rather than being
+    // collapsed to an empty interval by signed-to-unsigned sample conversion.
+    if end <= audio_origin.nseconds() {
+        let mut out = frame.buffer.copy();
+        let pts = signed_nanos(start, common_origin)?;
+        let duration = end
+            .checked_sub(start)
+            .ok_or(MediaError::ArithmeticOverflow)?;
+        let writable = out
+            .get_mut()
+            .ok_or_else(|| MediaError::Pipeline("video writable".into()))?;
+        writable.set_pts(gst::ClockTime::from_nseconds(
+            u64::try_from(pts.max(0)).map_err(|_| MediaError::ArithmeticOverflow)?,
+        ));
+        writable.set_duration(gst::ClockTime::from_nseconds(duration));
+        source
+            .push_buffer(out)
+            .map_err(|e| MediaError::Pipeline(format!("video push: {e:?}")))?;
+        *count = count.checked_add(1).ok_or(MediaError::ArithmeticOverflow)?;
+        return Ok(());
+    }
     let audio_start = signed_nanos(start, audio_origin)?;
     let audio_end = signed_nanos(end, audio_origin)?;
     let begin = sample_floor(audio_start)?;
@@ -623,7 +645,8 @@ fn map_video_sample(plan: &EditPlan, sample: u64) -> Result<SampleIndex48k, Medi
 }
 
 fn output_nanos(samples: SampleIndex48k) -> u64 {
-    ((samples.as_u64() as u128 * 1_000_000_000u128) / SAMPLE_RATE as u128) as u64
+    let nanos = (samples.as_u64() as u128 * 1_000_000_000u128) / SAMPLE_RATE as u128;
+    u64::try_from(nanos).expect("checked domain extent keeps output timestamps in u64")
 }
 
 fn signed_delta(value: gst::ClockTime, origin: gst::ClockTime) -> Result<i128, MediaError> {

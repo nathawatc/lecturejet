@@ -272,20 +272,34 @@ impl SealedOutput {
             }
         }
         let destination = self.parent.join(&self.leaf);
-        let result = match self.mode {
-            PublishMode::Replace => fs::rename(&self.path, &destination).map(|_| ()),
-            PublishMode::NoReplace => {
-                fs::hard_link(&self.path, &destination).and_then(|_| fs::remove_file(&self.path))
+        let mut visible_warning = false;
+        match self.mode {
+            PublishMode::Replace => {
+                if let Err(error) = fs::rename(&self.path, &destination) {
+                    self.cleanup();
+                    return Err(PublicationError::Io(error));
+                }
             }
-        };
-        if let Err(error) = result {
-            self.cleanup();
-            return Err(PublicationError::Io(error));
+            PublishMode::NoReplace => {
+                if let Err(error) = fs::hard_link(&self.path, &destination) {
+                    self.cleanup();
+                    return Err(PublicationError::Io(error));
+                }
+                // The destination is visible after hard_link. A later cleanup failure must
+                // not turn that observable publication into an ordinary failed attempt.
+                if fs::remove_file(&self.path).is_err() {
+                    visible_warning = true;
+                }
+            }
         }
         let stage_sync = File::open(&self.stage_dir).and_then(|dir| dir.sync_all());
         let remove_stage = fs::remove_dir(&self.stage_dir);
         let parent_sync = File::open(&self.parent).and_then(|dir| dir.sync_all());
-        let disposition = if stage_sync.is_ok() && remove_stage.is_ok() && parent_sync.is_ok() {
+        let disposition = if !visible_warning
+            && stage_sync.is_ok()
+            && remove_stage.is_ok()
+            && parent_sync.is_ok()
+        {
             PublicationDisposition::PublishedDurable
         } else {
             PublicationDisposition::PublishedWithWarning

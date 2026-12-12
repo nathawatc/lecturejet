@@ -26,6 +26,7 @@ pub enum AnalysisError {
     NonFiniteSample,
     ArithmeticOverflow,
     NoSamples,
+    TooManyCuts,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -61,6 +62,7 @@ pub struct Detector {
     observed_start: Option<u64>,
     observed_end: Option<u64>,
     saw_non_quiet: bool,
+    too_many_cuts: bool,
 }
 
 impl Detector {
@@ -76,6 +78,7 @@ impl Detector {
             observed_start: None,
             observed_end: None,
             saw_non_quiet: false,
+            too_many_cuts: false,
         }
     }
 
@@ -187,6 +190,10 @@ impl Detector {
         let cut_start = start.saturating_sub(self.policy.margin_samples());
         let cut_end = end.checked_add(self.policy.margin_samples())?;
         let span = SampleSpan::new(SampleIndex48k::new(cut_start), SampleIndex48k::new(cut_end))?;
+        if self.silences.len() >= lecturejet_core::EditPlan::MAX_CUTS {
+            self.too_many_cuts = true;
+            return None;
+        }
         self.silences.push(DetectedSilence { span });
         Some(())
     }
@@ -196,7 +203,11 @@ impl Detector {
             return Err(AnalysisError::ArithmeticOverflow);
         }
         let _ = self.finish_quiet_unchecked(end);
-        Ok(())
+        if self.too_many_cuts {
+            Err(AnalysisError::TooManyCuts)
+        } else {
+            Ok(())
+        }
     }
 }
 
@@ -242,6 +253,17 @@ mod tests {
             Detector::new(policy).finish(),
             Err(AnalysisError::NoSamples)
         );
+    }
+
+    #[test]
+    fn cut_budget_fails_before_plan_construction_can_grow_unbounded() {
+        let policy = SilencePolicy::new(-38.0, 10, 0).unwrap();
+        let mut detector = Detector::new(policy);
+        for index in 0..=lecturejet_core::EditPlan::MAX_CUTS {
+            let start = (index as u64) * 960;
+            detector.consume(pcm(start, &[0.0; 480])).unwrap();
+        }
+        assert_eq!(detector.finish(), Err(AnalysisError::TooManyCuts));
     }
 
     #[test]

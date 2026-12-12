@@ -30,11 +30,17 @@ pub struct AnalysisJob {
 
 #[derive(Debug)]
 pub enum AnalyzeError {
+    Publication(PublicationError),
     Media(MediaError),
     Analysis(AnalysisError),
     Plan(lecturejet_core::PlanError),
 }
 
+impl From<PublicationError> for AnalyzeError {
+    fn from(value: PublicationError) -> Self {
+        Self::Publication(value)
+    }
+}
 impl From<MediaError> for AnalyzeError {
     fn from(value: MediaError) -> Self {
         Self::Media(value)
@@ -53,6 +59,7 @@ impl From<lecturejet_core::PlanError> for AnalyzeError {
 
 #[derive(Debug)]
 pub struct AnalysisOutput {
+    pub(crate) opened: OpenedInput,
     pub discovery: lecturejet_media::Discovery,
     pub result: AnalysisResult,
     pub plan: EditPlan,
@@ -72,7 +79,11 @@ impl AnalysisJob {
         mode: AudioMode,
         cancel: &CancelToken,
     ) -> Result<AnalysisOutput, AnalyzeError> {
+        let opened = OpenedInput::open(path)?;
         let runtime = Runtime::initialize()?;
+        #[cfg(unix)]
+        let discovery = runtime.discover_file(opened.file())?;
+        #[cfg(not(unix))]
         let discovery = runtime.discover(path)?;
         let mut consumer = DetectorConsumer {
             detector: &mut self.detector,
@@ -96,6 +107,7 @@ impl AnalysisJob {
         };
         let plan = EditPlan::from_detected_cuts(observed.end(), &cuts)?;
         Ok(AnalysisOutput {
+            opened,
             discovery,
             result,
             plan,
@@ -118,6 +130,7 @@ impl PcmConsumer for DetectorConsumer<'_> {
                 AnalysisError::DiscontinuousInput => MediaError::TimestampDiscontinuity,
                 AnalysisError::ArithmeticOverflow => MediaError::ArithmeticOverflow,
                 AnalysisError::NoSamples => MediaError::EndOfStream,
+                AnalysisError::TooManyCuts => MediaError::TooManyCuts,
             })
     }
 }
@@ -234,6 +247,21 @@ pub struct PreparedRender {
 }
 
 impl PreparedRender {
+    pub fn from_analysis(
+        output: AnalysisOutput,
+        profile: RenderProfile,
+    ) -> Result<Self, RenderError> {
+        if !output.opened.unchanged()? {
+            return Err(RenderError::InputChanged);
+        }
+        Ok(Self {
+            opened: output.opened,
+            discovery: output.discovery,
+            plan: output.plan,
+            profile,
+        })
+    }
+
     pub fn prepare(
         input: &Path,
         plan: &EditPlan,
@@ -241,6 +269,9 @@ impl PreparedRender {
     ) -> Result<Self, RenderError> {
         let opened = OpenedInput::open(input)?;
         let runtime = Runtime::initialize()?;
+        #[cfg(unix)]
+        let discovery = runtime.discover_file(opened.file())?;
+        #[cfg(not(unix))]
         let discovery = runtime.discover(opened.path())?;
         if !opened.unchanged()? {
             return Err(RenderError::InputChanged);

@@ -284,8 +284,11 @@ pub fn validate_options(options: &RenderOptions) -> Result<(), String> {
     if options.in_place && options.force {
         return Err("--in-place and --force are mutually exclusive".into());
     }
-    if options.analysis.rnnoise && options.audio == AudioChoice::Stereo {
-        return Err("--rnnoise requires mono audio".into());
+    if options.audio == AudioChoice::Stereo {
+        return Err(
+            "stereo output is not supported by the current bounded renderer; use --audio mono"
+                .into(),
+        );
     }
     if options.vaapi_device.is_some() && options.hardware == HardwarePolicy::Off {
         return Err("--vaapi-device conflicts with --hardware off".into());
@@ -352,4 +355,37 @@ pub fn completions(shell: Shell) -> String {
     let mut output = Vec::new();
     clap_complete::generate(shell, &mut command, "lecturejet", &mut output);
     String::from_utf8(output).expect("completion output is UTF-8")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn explicit_validation_rejects_unsupported_stereo() {
+        let options = RenderOptions {
+            analysis: AnalysisOptions {
+                threshold: -38.0,
+                min_silence: 450,
+                margin: 150,
+                rnnoise: false,
+            },
+            audio: AudioChoice::Stereo,
+            container: Container::Mp4,
+            video_codec: VideoCodec::Auto,
+            hevc_tag: "hev1".into(),
+            hardware: HardwarePolicy::Prefer,
+            vaapi_device: None,
+            threads: "auto".into(),
+            in_place: false,
+            force: false,
+            interactive: false,
+            non_interactive: true,
+            format: OutputFormat::Text,
+            progress: ProgressMode::Off,
+            config: None,
+            verbose: false,
+        };
+        assert!(validate_options(&options).is_err());
+    }
 }
