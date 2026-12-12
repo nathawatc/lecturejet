@@ -97,37 +97,35 @@ impl Detector {
             self.observed_start = Some(start);
             self.reset_window(start);
         }
-        for (offset, sample) in pcm.samples.iter().copied().enumerate() {
-            if !sample.is_finite() {
-                return Err(AnalysisError::NonFiniteSample);
+        let end = start
+            .checked_add(pcm.samples.len() as u64)
+            .ok_or(AnalysisError::ArithmeticOverflow)?;
+        let mut cursor = start;
+        let mut remaining = pcm.samples;
+        while !remaining.is_empty() {
+            let need = (WINDOW_SAMPLES - self.window_count) as usize;
+            let take = remaining.len().min(need);
+            let (slice, rest) = remaining.split_at(take);
+            // Keep exact left-to-right f64 summation order for partition invariance.
+            let mut energy = self.window_energy;
+            for &sample in slice {
+                if !sample.is_finite() {
+                    return Err(AnalysisError::NonFiniteSample);
+                }
+                energy += f64::from(sample) * f64::from(sample);
             }
-            let position = start
-                .checked_add(offset as u64)
-                .ok_or(AnalysisError::ArithmeticOverflow)?;
-            // A chunk can end anywhere; the window state, not the chunk boundary, owns the cursor.
-            if position != self.next_sample.expect("cursor initialized") {
-                return Err(AnalysisError::DiscontinuousInput);
-            }
-            self.window_energy += f64::from(sample) * f64::from(sample);
-            self.window_count += 1;
-            self.next_sample = Some(
-                position
-                    .checked_add(1)
-                    .ok_or(AnalysisError::ArithmeticOverflow)?,
-            );
-            self.observed_end = self.next_sample;
-            let boundary = position
-                .checked_add(1)
-                .ok_or(AnalysisError::ArithmeticOverflow)?;
-            let window_end = self
-                .window_start
-                .checked_add(WINDOW_SAMPLES)
-                .ok_or(AnalysisError::ArithmeticOverflow)?;
-            if boundary >= window_end {
+            self.window_energy = energy;
+            self.window_count += take as u64;
+            cursor += take as u64;
+            self.next_sample = Some(cursor);
+            self.observed_end = Some(cursor);
+            if self.window_count == WINDOW_SAMPLES {
                 self.finish_window()?;
-                self.reset_window(boundary);
+                self.reset_window(cursor);
             }
+            remaining = rest;
         }
+        debug_assert_eq!(cursor, end);
         Ok(())
     }
 
