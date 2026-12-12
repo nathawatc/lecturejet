@@ -308,8 +308,6 @@ impl StagedOutput {
 pub enum PublicationDisposition {
     PublishedDurable,
     PublishedWithWarning,
-    NotPublished,
-    PublicationUncertain,
 }
 
 #[derive(Debug)]

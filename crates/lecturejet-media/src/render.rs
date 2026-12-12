@@ -12,9 +12,6 @@ use crate::{
     TimestampMapper, discover_vaapi_devices,
 };
 
-mod seek;
-use seek::SeekPlanner;
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SoftwareOutput {
     WebmVp8Opus,
@@ -164,8 +161,6 @@ impl Runtime {
         if plan.kept_samples() == 0 {
             return Err(MediaError::ArithmeticOverflow);
         }
-        let seek_planner = SeekPlanner::new(plan, discovery.seekable());
-        let _seek_decision = seek_planner.decision();
         let (input, audio_sink, video_sink) = build_input(discovery, profile.audio)?;
         let _input_shutdown = PipelineShutdown(input.clone());
         input

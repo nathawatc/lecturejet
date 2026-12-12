@@ -190,11 +190,6 @@ impl Discovery {
     pub fn selected_audio_identity(&self) -> &StreamIdentity {
         &self.selected_audio_identity
     }
-    pub fn verify_audio_identity(&self, identity: &StreamIdentity) -> Result<(), MediaError> {
-        (identity == &self.selected_audio_identity)
-            .then_some(())
-            .ok_or(MediaError::AmbiguousStreamBinding)
-    }
     pub fn missing_plugins(&self) -> &[String] {
         &self.missing_plugins
     }

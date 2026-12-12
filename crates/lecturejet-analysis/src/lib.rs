@@ -62,7 +62,6 @@ pub struct Detector {
     observed_start: Option<u64>,
     observed_end: Option<u64>,
     saw_non_quiet: bool,
-    too_many_cuts: bool,
 }
 
 impl Detector {
@@ -78,7 +77,6 @@ impl Detector {
             observed_start: None,
             observed_end: None,
             saw_non_quiet: false,
-            too_many_cuts: false,
         }
     }
 
@@ -173,12 +171,12 @@ impl Detector {
             self.next_sample = self.next_sample.or(Some(end));
         } else {
             self.saw_non_quiet = true;
-            self.finish_quiet_unchecked(self.window_start)?;
+            self.finish_quiet(self.window_start)?;
         }
         Ok(())
     }
 
-    fn finish_quiet_unchecked(&mut self, end: u64) -> Result<(), AnalysisError> {
+    fn finish_quiet(&mut self, end: u64) -> Result<(), AnalysisError> {
         let Some(start) = self.quiet_start.take() else {
             return Ok(());
         };
@@ -198,20 +196,10 @@ impl Detector {
             return Ok(());
         };
         if self.silences.len() >= lecturejet_core::EditPlan::MAX_CUTS {
-            self.too_many_cuts = true;
             return Err(AnalysisError::TooManyCuts);
         }
         self.silences.push(DetectedSilence { span });
         Ok(())
-    }
-
-    fn finish_quiet(&mut self, end: u64) -> Result<(), AnalysisError> {
-        self.finish_quiet_unchecked(end)?;
-        if self.too_many_cuts {
-            Err(AnalysisError::TooManyCuts)
-        } else {
-            Ok(())
-        }
     }
 }
 

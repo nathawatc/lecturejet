@@ -5,15 +5,6 @@ use std::time::{Duration, Instant};
 
 use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use crossterm::style::{Attribute, Color, ResetColor, SetAttribute, SetForegroundColor};
-use lecturejet_core::OutputTime;
-
-pub fn is_input_event(event: &Event) -> bool {
-    matches!(event, Event::Key(_))
-}
-
-pub fn progress_origin() -> OutputTime {
-    OutputTime::from_nanos(0)
-}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ProgressMode {
@@ -32,7 +23,7 @@ pub fn stderr_is_terminal() -> bool {
 
 #[derive(Debug)]
 pub struct TerminalGuard {
-    active: bool,
+    _private: (),
 }
 
 impl TerminalGuard {
@@ -45,17 +36,15 @@ impl TerminalGuard {
         }
         let mut stderr = io::stderr().lock();
         crossterm::execute!(stderr, crossterm::cursor::Hide).map_err(io::Error::other)?;
-        Ok(Self { active: true })
+        Ok(Self { _private: () })
     }
 }
 
 impl Drop for TerminalGuard {
     fn drop(&mut self) {
-        if self.active {
-            let mut stderr = io::stderr().lock();
-            let _ = crossterm::execute!(stderr, crossterm::cursor::Show);
-            let _ = stderr.flush();
-        }
+        let mut stderr = io::stderr().lock();
+        let _ = crossterm::execute!(stderr, crossterm::cursor::Show);
+        let _ = stderr.flush();
     }
 }
 
@@ -94,26 +83,6 @@ impl Progress {
         }
         self.last_stage = Some(phase);
         self.emit_with_osc(format!("{phase}..."), Some((3, 0)), true);
-    }
-
-    pub fn snapshot(&mut self, message: impl Into<String>) {
-        if self.mode == ProgressMode::Off || self.finished {
-            return;
-        }
-        self.emit_with_osc(message.into(), None, false);
-    }
-
-    /// Renders a bounded dashboard snapshot with optional overall OSC 9;4 percentage.
-    /// Counters are caller-owned so the UI never retains per-frame state or grows
-    /// with the media duration.
-    pub fn dashboard(
-        &mut self,
-        stage: &'static str,
-        completed: u64,
-        total: Option<u64>,
-        detail: &str,
-    ) {
-        self.dashboard_with_osc(stage, completed, total, detail, None);
     }
 
     /// Renders a bounded dashboard snapshot, allowing the caller to supply an overall

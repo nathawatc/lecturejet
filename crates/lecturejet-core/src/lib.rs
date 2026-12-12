@@ -30,24 +30,6 @@ impl SourceTime {
 }
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
-pub struct OutputTime(u64);
-
-impl OutputTime {
-    pub const fn from_nanos(nanos: u64) -> Self {
-        Self(nanos)
-    }
-    pub const fn as_nanos(self) -> u64 {
-        self.0
-    }
-    pub fn checked_add(self, other: Self) -> Option<Self> {
-        Some(Self(self.0.checked_add(other.0)?))
-    }
-    pub fn checked_sub(self, other: Self) -> Option<Self> {
-        Some(Self(self.0.checked_sub(other.0)?))
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub struct SampleIndex48k(u64);
 
 impl SampleIndex48k {
@@ -67,9 +49,6 @@ impl SampleIndex48k {
     pub fn to_source_time(self) -> Option<SourceTime> {
         let nanos = (self.0 as u128).checked_mul(NANOS_PER_SECOND as u128)? / SAMPLE_RATE as u128;
         SourceTime::from_nanos(u64::try_from(nanos).ok()?)
-    }
-    pub fn from_source_time_floor(time: SourceTime) -> Self {
-        Self(((time.as_nanos() as u128 * SAMPLE_RATE as u128) / NANOS_PER_SECOND as u128) as u64)
     }
     pub fn from_source_time_ceil(time: SourceTime) -> Option<Self> {
         let n = time.as_nanos() as u128 * SAMPLE_RATE as u128;
@@ -96,48 +75,9 @@ impl SampleSpan {
     pub const fn end(self) -> SampleIndex48k {
         self.end
     }
+    #[allow(clippy::len_without_is_empty)]
     pub const fn len(self) -> u64 {
         self.end.0 - self.start.0
-    }
-    pub const fn is_empty(self) -> bool {
-        self.start.0 == self.end.0
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct SourceExtent {
-    start: SourceTime,
-    end: SourceTime,
-}
-impl SourceExtent {
-    pub fn new(start: SourceTime, end: SourceTime) -> Option<Self> {
-        (start < end).then_some(Self { start, end })
-    }
-    pub const fn start(self) -> SourceTime {
-        self.start
-    }
-    pub const fn end(self) -> SourceTime {
-        self.end
-    }
-    pub fn duration(self) -> SourceTime {
-        SourceTime(self.end.0 - self.start.0)
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct SourceSpan {
-    start: SourceTime,
-    end: SourceTime,
-}
-impl SourceSpan {
-    pub fn new(extent: SourceExtent, start: SourceTime, end: SourceTime) -> Option<Self> {
-        (extent.start <= start && start < end && end <= extent.end).then_some(Self { start, end })
-    }
-    pub const fn start(self) -> SourceTime {
-        self.start
-    }
-    pub const fn end(self) -> SourceTime {
-        self.end
     }
 }
 
@@ -203,7 +143,6 @@ pub struct EditPlan {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PlanError {
     EmptyExtent,
-    UnorderedCut,
     OverlappingCut,
     OutsideExtent,
     TooManyCuts,
