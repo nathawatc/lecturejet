@@ -5,8 +5,9 @@ use std::sync::{
 };
 
 use lecturejet_app::{
-    AnalysisJob, AudioMode, PreparedRender, PublicationDisposition, PublishMode, RenderProfile,
-    Runtime, SoftwareOutput, discover_vaapi_devices,
+    AnalysisJob, AnalyzeError, AudioMode, MediaError, PreparedRender, PublicationDisposition,
+    PublicationError, PublishMode, RenderError, RenderProfile, Runtime, SoftwareOutput,
+    discover_vaapi_devices, preflight_destination, same_file_identity,
 };
 use lecturejet_cli::{
     AnalysisReport, Arguments, Command, Diagnostic, DoctorOptions, OutputFormat, ProbeReport,
@@ -15,33 +16,91 @@ use lecturejet_cli::{
 use lecturejet_core::{CancelToken, CommitGate, SilencePolicy};
 use lecturejet_ui::{Progress, ProgressMode as UiProgressMode, TerminalGuard};
 
+struct CliError {
+    code: i32,
+    message: String,
+}
+
+impl CliError {
+    fn workflow(message: impl Into<String>) -> Self {
+        Self {
+            code: 1,
+            message: message.into(),
+        }
+    }
+    fn cancelled(message: impl Into<String>) -> Self {
+        Self {
+            code: 130,
+            message: message.into(),
+        }
+    }
+}
+
+impl From<String> for CliError {
+    fn from(message: String) -> Self {
+        Self::workflow(message)
+    }
+}
+
+impl From<&str> for CliError {
+    fn from(message: &str) -> Self {
+        Self::workflow(message)
+    }
+}
+
+fn map_analyze_error(error: AnalyzeError) -> CliError {
+    if matches!(error, AnalyzeError::Media(MediaError::Cancelled)) {
+        CliError::cancelled("cancelled")
+    } else {
+        CliError::workflow(format!("analysis failed: {error:?}"))
+    }
+}
+
+fn map_render_error(error: RenderError) -> CliError {
+    if matches!(
+        error,
+        RenderError::Media(MediaError::Cancelled)
+            | RenderError::Publication(PublicationError::Cancelled)
+    ) {
+        CliError::cancelled("cancelled")
+    } else {
+        CliError::workflow(format!("render failed: {error:?}"))
+    }
+}
+
 fn main() {
     let arguments = Arguments::parse();
     let Some(command) = arguments.command else {
         print!("{}", lecturejet_cli::root_help());
         return;
     };
-    let status = match command {
+    let status: Result<i32, CliError> = match command {
         Command::Completions { shell } => {
             print!("{}", lecturejet_cli::completions(shell));
-            Ok(())
+            Ok(0)
         }
-        Command::Analyze { input, options } => analyze(&input, options),
+        Command::Analyze { input, options } => analyze(&input, options).map(|()| 0),
         Command::Probe {
             input,
             options,
             check_render,
-        } => probe(&input, options.output.format, check_render),
-        Command::Doctor { options } => doctor(options),
+        } => probe(&input, options.output.format, check_render)
+            .map(|()| 0)
+            .map_err(CliError::from),
+        Command::Doctor { options } => doctor(options).map(|()| 0).map_err(CliError::from),
         Command::Render {
             input,
             output,
             options,
         } => render(&input, output.as_deref(), options),
     };
-    if let Err(error) = status {
-        eprintln!("lecturejet: {error}");
-        std::process::exit(1);
+    match status {
+        Ok(0) => {}
+        Ok(code) => std::process::exit(code),
+        Err(error) => {
+            eprintln!("lecturejet: {}", error.message);
+            std::process::exit(error.code);
+        }
     }
 }
 
@@ -66,7 +125,7 @@ fn policy(options: ResolvedAnalysis) -> Result<SilencePolicy, String> {
     SilencePolicy::new(options.threshold, options.min_silence, options.margin)
         .ok_or_else(|| "invalid analysis policy".into())
 }
-fn analyze(input: &Path, options: lecturejet_cli::CommonOptions) -> Result<(), String> {
+fn analyze(input: &Path, options: lecturejet_cli::CommonOptions) -> Result<(), CliError> {
     let config = options
         .config
         .as_deref()
@@ -85,9 +144,14 @@ fn analyze(input: &Path, options: lecturejet_cli::CommonOptions) -> Result<(), S
     progress.phase("discovery");
     let cancel = cancel_token();
     progress.phase("analyze");
+    let audio = if options.analysis.rnnoise {
+        AudioMode::DenoisedMono
+    } else {
+        AudioMode::Mono
+    };
     let output = AnalysisJob::new(policy(options.analysis)?)
-        .analyze(input, AudioMode::Mono, &cancel)
-        .map_err(|e| format!("analysis failed: {e:?}"))?;
+        .analyze(input, audio, &cancel)
+        .map_err(map_analyze_error)?;
     let observed = output
         .result
         .observed()
@@ -264,7 +328,7 @@ fn render(
     input: &Path,
     explicit_output: Option<&Path>,
     options: lecturejet_cli::RenderOptions,
-) -> Result<(), String> {
+) -> Result<i32, CliError> {
     let config = options
         .config
         .as_deref()
@@ -274,12 +338,17 @@ fn render(
                 .and_then(|text| lecturejet_cli::parse_config(&text))
         })
         .transpose()?;
-    let mut options = lecturejet_cli::resolve_render(options, config.as_ref())?;
+    let mut options =
+        lecturejet_cli::resolve_render_for_output(options, config.as_ref(), explicit_output)?;
+    if options.in_place && explicit_output.is_some() {
+        return Err("--in-place cannot be combined with an output path".into());
+    }
     if !options.interactive && !options.non_interactive && lecturejet_ui::terminals_usable() {
         options.interactive = true;
     }
     if options.interactive {
         wizard(&mut options)?;
+        lecturejet_cli::validate_options(&options)?;
     }
 
     let _terminal_guard = if options.interactive {
@@ -298,7 +367,9 @@ fn render(
         && !lecturejet_ui::confirm(&format!("Replace {} atomically?", input.display()), false)
             .map_err(|e| e.to_string())?
     {
-        return Err("cancelled: in-place replacement was not confirmed".into());
+        return Err(CliError::cancelled(
+            "cancelled: in-place replacement was not confirmed",
+        ));
     }
     let destination = if options.in_place {
         input.to_owned()
@@ -307,9 +378,19 @@ fn render(
             .map(PathBuf::from)
             .unwrap_or_else(|| automatic_output(input, options.container))
     };
-    if options.in_place && explicit_output.is_some() {
-        return Err("--in-place cannot be combined with an output path".into());
+    let mode = if options.in_place || options.force {
+        PublishMode::Replace
+    } else {
+        PublishMode::NoReplace
+    };
+    if !options.in_place
+        && same_file_identity(input, &destination).map_err(|e| format!("preflight failed: {e}"))?
+    {
+        return Err(
+            "output refers to the input file; use --in-place to replace the source file".into(),
+        );
     }
+    preflight_destination(&destination, mode).map_err(|e| format!("preflight failed: {e}"))?;
     let cancel = cancel_token();
     let audio = if options.analysis.rnnoise {
         AudioMode::DenoisedMono
@@ -319,21 +400,35 @@ fn render(
     progress.phase("analyze");
     let analysis = AnalysisJob::new(policy(options.analysis)?)
         .analyze(input, audio, &cancel)
-        .map_err(|e| format!("analysis failed: {e:?}"))?;
+        .map_err(map_analyze_error)?;
+    if analysis.discovery.video_stream_count() == 0 {
+        return Err("input has no video stream".into());
+    }
     let output = match options.container {
         lecturejet_cli::Container::Webm => SoftwareOutput::WebmVp8Opus,
         lecturejet_cli::Container::Mkv => SoftwareOutput::MkvH264Aac,
         lecturejet_cli::Container::Mp4 => SoftwareOutput::Mp4H264Aac,
     };
-    let va_output = match (options.container, options.video_codec) {
-        (lecturejet_cli::Container::Mp4, lecturejet_cli::VideoCodec::Hevc)
-        | (lecturejet_cli::Container::Mkv, lecturejet_cli::VideoCodec::Hevc) => {
-            Some(SoftwareOutput::VaHevcAac)
+    let va_candidates: &[SoftwareOutput] = match (options.container, options.video_codec) {
+        (lecturejet_cli::Container::Mp4, lecturejet_cli::VideoCodec::Hevc) => {
+            &[SoftwareOutput::VaHevcAac]
         }
-        (lecturejet_cli::Container::Mp4, lecturejet_cli::VideoCodec::Auto)
-        | (lecturejet_cli::Container::Mkv, lecturejet_cli::VideoCodec::Auto)
-        | (_, lecturejet_cli::VideoCodec::H264) => Some(SoftwareOutput::VaH264Aac),
-        _ => None,
+        (lecturejet_cli::Container::Mkv, lecturejet_cli::VideoCodec::Hevc) => {
+            &[SoftwareOutput::VaMkvHevcAac]
+        }
+        (lecturejet_cli::Container::Mp4, lecturejet_cli::VideoCodec::Auto) => {
+            &[SoftwareOutput::VaHevcAac, SoftwareOutput::VaH264Aac]
+        }
+        (lecturejet_cli::Container::Mkv, lecturejet_cli::VideoCodec::Auto) => {
+            &[SoftwareOutput::VaMkvHevcAac, SoftwareOutput::VaMkvH264Aac]
+        }
+        (lecturejet_cli::Container::Mp4, lecturejet_cli::VideoCodec::H264) => {
+            &[SoftwareOutput::VaH264Aac]
+        }
+        (lecturejet_cli::Container::Mkv, lecturejet_cli::VideoCodec::H264) => {
+            &[SoftwareOutput::VaMkvH264Aac]
+        }
+        _ => &[],
     };
     let requested_va = options.hardware == lecturejet_cli::HardwarePolicy::Require
         || options.vaapi_device.is_some();
@@ -344,25 +439,40 @@ fn render(
     };
     let profile = if options.hardware == lecturejet_cli::HardwarePolicy::Off {
         software_profile
-    } else if let Some(candidate_output) = va_output {
-        let candidate = RenderProfile {
-            output: candidate_output,
-            audio,
-            vaapi_device: options.vaapi_device.clone(),
-        };
-        match Runtime::initialize()
-            .and_then(|runtime| runtime.qualify_software(&analysis.discovery, candidate))
-        {
-            Ok(profile) => profile,
-            Err(error)
+    } else if !va_candidates.is_empty() {
+        let runtime = Runtime::initialize().map_err(|e| format!("media init failed: {e}"))?;
+        let mut selected = None;
+        let mut last_error = None;
+        for &candidate_output in va_candidates {
+            let candidate = RenderProfile {
+                output: candidate_output,
+                audio,
+                vaapi_device: options.vaapi_device.clone(),
+            };
+            match runtime.qualify_software(&analysis.discovery, candidate) {
+                Ok(profile) => {
+                    selected = Some(profile);
+                    break;
+                }
+                Err(error) => last_error = Some(error),
+            }
+        }
+        match selected {
+            Some(profile) => profile,
+            None => {
+                let error = last_error.expect("at least one VA candidate was checked");
                 if !requested_va
                     && options.hardware == lecturejet_cli::HardwarePolicy::Prefer
-                    && options.video_codec != lecturejet_cli::VideoCodec::Hevc =>
-            {
-                eprintln!("lecturejet: VA route unavailable ({error}); using software fallback");
-                software_profile
+                    && options.video_codec != lecturejet_cli::VideoCodec::Hevc
+                {
+                    eprintln!(
+                        "lecturejet: VA route unavailable ({error}); using software fallback"
+                    );
+                    software_profile
+                } else {
+                    return Err(format!("VAAPI qualification failed: {error}").into());
+                }
             }
-            Err(error) => return Err(format!("VAAPI qualification failed: {error}")),
         }
     } else if requested_va {
         return Err("VAAPI is not available for the selected container/codec".into());
@@ -372,28 +482,24 @@ fn render(
     let kept_samples = analysis.plan.kept_samples();
     let prepared = PreparedRender::from_analysis(analysis, profile)
         .map_err(|e| format!("render preparation failed: {e:?}"))?;
-    let mode = if options.in_place || options.force {
-        PublishMode::Replace
-    } else {
-        PublishMode::NoReplace
-    };
     progress.dashboard("render", 0, Some(kept_samples), "starting");
     progress.phase("render");
     let outcome = prepared
         .render_and_publish_with_mode(&destination, mode, &cancel, &CommitGate::new())
-        .map_err(|e| format!("render failed: {e:?}"))?;
+        .map_err(map_render_error)?;
     progress.phase("publish");
+    let exit_code = if outcome.disposition == PublicationDisposition::PublishedDurable {
+        0
+    } else {
+        3
+    };
     if options.format == OutputFormat::Json {
         let report = Report {
             schema_version: 1,
             command: "render",
-            status: if outcome.disposition == PublicationDisposition::PublishedDurable {
-                "success"
-            } else {
-                "warning"
-            },
+            status: if exit_code == 0 { "success" } else { "warning" },
             result: outcome.path.display().to_string(),
-            diagnostics: if outcome.disposition == PublicationDisposition::PublishedDurable {
+            diagnostics: if exit_code == 0 {
                 Vec::new()
             } else {
                 vec![Diagnostic {
@@ -415,7 +521,7 @@ fn render(
             outcome.disposition
         );
     }
-    Ok(())
+    Ok(exit_code)
 }
 fn ask(prompt: &str, default: Option<&str>) -> Result<String, String> {
     lecturejet_ui::prompt_line(prompt, default).map_err(|error| error.to_string())
@@ -471,24 +577,7 @@ fn wizard(options: &mut ResolvedRender) -> Result<(), String> {
         "off" => lecturejet_cli::HardwarePolicy::Off,
         _ => return Err("wizard: hardware must be prefer, require, or off".into()),
     };
-    let audio = ask(
-        "Audio (mono/stereo)",
-        Some(match options.audio {
-            lecturejet_cli::AudioChoice::Mono => "mono",
-            lecturejet_cli::AudioChoice::Stereo => "stereo",
-        }),
-    )?;
-    options.audio = match audio.to_ascii_lowercase().as_str() {
-        "mono" => lecturejet_cli::AudioChoice::Mono,
-        "stereo" => lecturejet_cli::AudioChoice::Stereo,
-        _ => return Err("wizard: audio must be mono or stereo".into()),
-    };
-    if options.audio == lecturejet_cli::AudioChoice::Stereo {
-        options.analysis.rnnoise = false;
-    } else {
-        options.analysis.rnnoise =
-            ask_confirm("Enable RNNoise denoising?", options.analysis.rnnoise)?;
-    }
+    options.analysis.rnnoise = ask_confirm("Enable RNNoise denoising?", options.analysis.rnnoise)?;
 
     Ok(())
 }
