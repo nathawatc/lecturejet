@@ -155,6 +155,17 @@ impl Progress {
         self.emit_with_osc(line, osc, stage_changed);
     }
 
+    /// Clears the current TTY progress line without ending the session or resetting OSC 9;4,
+    /// allowing stdout summaries or stderr notices to print cleanly between stages.
+    pub fn clear_line(&mut self) {
+        if self.use_tty() && self.tty_line_active {
+            let mut stderr = io::stderr().lock();
+            let _ = write!(stderr, "\r\x1b[2K");
+            let _ = stderr.flush();
+            self.tty_line_active = false;
+        }
+    }
+
     /// Clears the active progress line and resets OSC 9;4 progress on success.
     pub fn finish(&mut self) {
         if self.finished {
