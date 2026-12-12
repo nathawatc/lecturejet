@@ -25,6 +25,10 @@ pub fn terminals_usable() -> bool {
     io::stdin().is_terminal() && io::stderr().is_terminal()
 }
 
+pub fn stderr_is_terminal() -> bool {
+    io::stderr().is_terminal()
+}
+
 #[derive(Debug)]
 pub struct TerminalGuard {
     active: bool,
@@ -54,14 +58,20 @@ impl Drop for TerminalGuard {
     }
 }
 
-/// A deliberately sparse progress presenter. It never writes more often than 10 Hz,
-/// and failures in stderr are ignored so media completion is unaffected.
+const BAR_WIDTH: usize = 24;
+
+/// A deliberately sparse progress presenter. It never writes more often than 10 Hz
+/// within a stage, emits OSC 9;4 terminal progress sequences on TTY stderr, and
+/// ignores stderr write failures so media completion is unaffected.
 #[derive(Debug)]
 pub struct Progress {
     mode: ProgressMode,
     last: Instant,
-    phase: Option<&'static str>,
+    last_stage: Option<&'static str>,
     last_message: String,
+    last_osc: Option<(u8, u8)>,
+    tty_line_active: bool,
+    finished: bool,
 }
 
 impl Progress {
@@ -69,22 +79,32 @@ impl Progress {
         Self {
             mode,
             last: Instant::now() - Duration::from_secs(1),
-            phase: None,
+            last_stage: None,
             last_message: String::new(),
+            last_osc: None,
+            tty_line_active: false,
+            finished: false,
         }
     }
 
     pub fn phase(&mut self, phase: &'static str) {
-        self.phase = Some(phase);
-        self.emit(phase.to_owned());
+        if self.mode == ProgressMode::Off || self.finished {
+            return;
+        }
+        self.last_stage = Some(phase);
+        self.emit_with_osc(format!("{phase}..."), Some((3, 0)), true);
     }
 
     pub fn snapshot(&mut self, message: impl Into<String>) {
-        self.emit(message.into());
+        if self.mode == ProgressMode::Off || self.finished {
+            return;
+        }
+        self.emit_with_osc(message.into(), None, false);
     }
 
-    /// Renders a bounded dashboard snapshot. Counters are caller-owned so the UI
-    /// never retains per-frame state or grows with the media duration.
+    /// Renders a bounded dashboard snapshot with optional overall OSC 9;4 percentage.
+    /// Counters are caller-owned so the UI never retains per-frame state or grows
+    /// with the media duration.
     pub fn dashboard(
         &mut self,
         stage: &'static str,
@@ -92,38 +112,137 @@ impl Progress {
         total: Option<u64>,
         detail: &str,
     ) {
-        let progress = total
-            .filter(|total| *total > 0)
-            .map(|total| format!(" {:.1}%", (completed as f64 * 100.0) / total as f64))
-            .unwrap_or_default();
-        self.emit(format!("{stage}:{progress} {completed} {detail}"));
+        self.dashboard_with_osc(stage, completed, total, detail, None);
     }
 
-    fn emit(&mut self, message: String) {
-        if self.mode == ProgressMode::Off || self.last.elapsed() < Duration::from_millis(100) {
+    /// Renders a bounded dashboard snapshot, allowing the caller to supply an overall
+    /// workflow OSC 9;4 percentage (`0..=99`) distinct from the per-stage percentage.
+    pub fn dashboard_with_osc(
+        &mut self,
+        stage: &'static str,
+        completed: u64,
+        total: Option<u64>,
+        detail: &str,
+        osc_override: Option<u8>,
+    ) {
+        if self.mode == ProgressMode::Off || self.finished {
             return;
         }
-        if message == self.last_message && self.phase.is_none() {
+        let (line, osc) = match total.filter(|total| *total > 0) {
+            Some(total) => {
+                let ratio = (completed as f64 / total as f64).clamp(0.0, 0.999);
+                let pct = ratio * 100.0;
+                let osc_pct = osc_override.unwrap_or(pct as u8).min(99);
+                let bar = render_bar(ratio);
+                let line = if detail.is_empty() {
+                    format!("{stage} [{bar}] {pct:5.1}%")
+                } else {
+                    format!("{stage} [{bar}] {pct:5.1}% ({detail})")
+                };
+                (line, Some((1, osc_pct)))
+            }
+            None => {
+                let line = if detail.is_empty() {
+                    format!("{stage}...")
+                } else {
+                    format!("{stage}... ({detail})")
+                };
+                (line, Some((3, 0)))
+            }
+        };
+        let stage_changed = self.last_stage != Some(stage);
+        self.last_stage = Some(stage);
+        self.emit_with_osc(line, osc, stage_changed);
+    }
+
+    /// Clears the active progress line and resets OSC 9;4 progress on success.
+    pub fn finish(&mut self) {
+        if self.finished {
+            return;
+        }
+        self.finished = true;
+        if self.mode == ProgressMode::Off {
+            return;
+        }
+        if self.use_tty() {
+            let mut stderr = io::stderr().lock();
+            if self.tty_line_active {
+                let _ = write!(stderr, "\r\x1b[2K");
+                self.tty_line_active = false;
+            }
+            if self.last_osc.is_some() {
+                let _ = write!(stderr, "\x1b]9;4;0;0\x1b\\");
+                self.last_osc = None;
+            }
+            let _ = stderr.flush();
+        }
+    }
+
+    /// Clears the active progress line and signals an OSC 9;4 error state so any
+    /// subsequent error message prints cleanly on its own line.
+    pub fn fail(&mut self) {
+        if self.finished {
+            return;
+        }
+        self.finished = true;
+        if self.mode == ProgressMode::Off {
+            return;
+        }
+        if self.use_tty() {
+            let mut stderr = io::stderr().lock();
+            if self.tty_line_active {
+                let _ = write!(stderr, "\r\x1b[2K");
+                self.tty_line_active = false;
+            }
+            let _ = write!(stderr, "\x1b]9;4;2;0\x1b\\");
+            self.last_osc = Some((2, 0));
+            let _ = stderr.flush();
+        }
+    }
+
+    fn use_tty(&self) -> bool {
+        self.mode == ProgressMode::Auto && stderr_is_terminal()
+    }
+
+    fn emit_with_osc(&mut self, message: String, osc: Option<(u8, u8)>, force: bool) {
+        if !force && self.last.elapsed() < Duration::from_millis(100) {
+            return;
+        }
+        if !force && message == self.last_message && osc == self.last_osc {
             return;
         }
         self.last = Instant::now();
         self.last_message = message.clone();
         let mut stderr = io::stderr().lock();
-        match self.mode {
-            ProgressMode::Plain => {
-                let _ = writeln!(stderr, "lecturejet: {message}");
+        if self.use_tty() {
+            if let Some((state, value)) = osc
+                && self.last_osc != Some((state, value))
+            {
+                let _ = write!(stderr, "\x1b]9;4;{state};{value}\x1b\\");
+                self.last_osc = Some((state, value));
             }
-            ProgressMode::Auto if terminals_usable() => {
-                let _ = write!(stderr, "\rlecturejet: {message}   ");
-                let _ = stderr.flush();
-            }
-            ProgressMode::Auto => {
-                let _ = writeln!(stderr, "lecturejet: {message}");
-            }
-            ProgressMode::Off => {}
+            let _ = write!(stderr, "\r\x1b[2Klecturejet: {message}");
+            self.tty_line_active = true;
+            let _ = stderr.flush();
+        } else {
+            let _ = writeln!(stderr, "lecturejet: {message}");
         }
-        self.phase = None;
     }
+}
+
+impl Drop for Progress {
+    fn drop(&mut self) {
+        if !self.finished && self.tty_line_active {
+            self.fail();
+        }
+    }
+}
+
+fn render_bar(ratio: f64) -> String {
+    let clamped = ratio.clamp(0.0, 1.0);
+    let filled = ((clamped * BAR_WIDTH as f64).round() as usize).min(BAR_WIDTH);
+    let empty = BAR_WIDTH - filled;
+    format!("{}{}", "━".repeat(filled), "─".repeat(empty))
 }
 
 pub fn prompt_line(prompt: &str, default: Option<&str>) -> io::Result<String> {
@@ -150,4 +269,17 @@ pub fn confirm(prompt: &str, default: bool) -> io::Result<bool> {
         return Ok(default);
     }
     Ok(matches!(answer.to_ascii_lowercase().as_str(), "y" | "yes"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn render_bar_clamps_endpoints() {
+        assert_eq!(render_bar(-0.5), "─".repeat(BAR_WIDTH));
+        assert_eq!(render_bar(0.0), "─".repeat(BAR_WIDTH));
+        assert_eq!(render_bar(0.5).chars().filter(|&c| c == '━').count(), 12);
+        assert_eq!(render_bar(1.5), "━".repeat(BAR_WIDTH));
+    }
 }

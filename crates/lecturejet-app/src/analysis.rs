@@ -1,8 +1,8 @@
 use std::path::Path;
 
 use lecturejet_analysis::{AnalysisError, AnalysisResult, Detector, PcmSpan};
-use lecturejet_core::{CancelToken, EditPlan, SampleSpan, SilencePolicy};
-use lecturejet_media::{AudioMode, MediaError, PcmConsumer, Runtime};
+use lecturejet_core::{CancelToken, EditPlan, SampleIndex48k, SampleSpan, SilencePolicy};
+use lecturejet_media::{AudioMode, MediaError, PcmConsumer, ProgressSink, Runtime};
 use lecturejet_publication::{OpenedInput, PublicationError};
 
 #[derive(Debug)]
@@ -55,10 +55,20 @@ impl AnalysisJob {
     }
 
     pub fn analyze(
+        self,
+        path: &Path,
+        mode: AudioMode,
+        cancel: &CancelToken,
+    ) -> Result<AnalysisOutput, AnalyzeError> {
+        self.analyze_with_progress(path, mode, cancel, None)
+    }
+
+    pub fn analyze_with_progress(
         mut self,
         path: &Path,
         mode: AudioMode,
         cancel: &CancelToken,
+        mut progress: Option<&mut dyn ProgressSink>,
     ) -> Result<AnalysisOutput, AnalyzeError> {
         let opened = OpenedInput::open(path)?;
         let runtime = Runtime::initialize()?;
@@ -66,10 +76,17 @@ impl AnalysisJob {
         let discovery = runtime.discover_file(opened.file())?;
         #[cfg(not(unix))]
         let discovery = runtime.discover(path)?;
+        if let Some(sink) = progress.as_deref_mut() {
+            let total_samples = discovery
+                .duration()
+                .and_then(SampleIndex48k::from_source_time_ceil)
+                .map(SampleIndex48k::as_u64);
+            sink.discovery_duration(total_samples);
+        }
         let mut consumer = DetectorConsumer {
             detector: &mut self.detector,
         };
-        runtime.scan_audio(&discovery, mode, cancel, &mut consumer)?;
+        runtime.scan_audio_with_progress(&discovery, mode, cancel, &mut consumer, progress)?;
         let result = self.detector.finish()?;
         let observed = result.observed().ok_or(AnalysisError::NoSamples)?;
         let cuts = if result.all_silent() {

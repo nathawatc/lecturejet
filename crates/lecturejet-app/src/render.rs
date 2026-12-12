@@ -1,7 +1,7 @@
 use crate::analysis::AnalysisOutput;
 use crate::{MediaCancelToken, PublishMode};
 use lecturejet_core::{CommitGate, EditPlan};
-use lecturejet_media::{MediaError, RenderProfile, Runtime};
+use lecturejet_media::{MediaError, ProgressSink, RenderProfile, Runtime};
 use lecturejet_publication::{PreparedDestination, PublicationError, PublicationOutcome};
 use std::path::Path;
 
@@ -80,11 +80,28 @@ impl PreparedRender {
         cancel: &MediaCancelToken,
         gate: &CommitGate,
     ) -> Result<PublicationOutcome, RenderError> {
+        self.render_and_publish_with_progress(destination, mode, cancel, gate, None)
+    }
+    pub fn render_and_publish_with_progress(
+        self,
+        destination: &Path,
+        mode: PublishMode,
+        cancel: &MediaCancelToken,
+        gate: &CommitGate,
+        progress: Option<&mut dyn ProgressSink>,
+    ) -> Result<PublicationOutcome, RenderError> {
         let runtime = Runtime::initialize()?;
         let stage = PreparedDestination::prepare(destination, mode)?.stage();
         let sealed = stage?.write_and_seal(|file| {
             let finalized = runtime
-                .render(&self.discovery, &self.plan, self.profile, file, cancel)
+                .render_with_progress(
+                    &self.discovery,
+                    &self.plan,
+                    self.profile,
+                    file,
+                    cancel,
+                    progress,
+                )
                 .map_err(|error| match error {
                     MediaError::Cancelled => PublicationError::Cancelled,
                     other => PublicationError::Writer(other.to_string()),

@@ -8,8 +8,8 @@ use gstreamer_app as gst_app;
 use lecturejet_core::{EditPlan, SAMPLE_RATE, SampleIndex48k};
 
 use crate::{
-    AudioMode, CancelToken, Discovery, MediaError, PresentationOffset, Runtime, TimestampMapper,
-    discover_vaapi_devices,
+    AudioMode, CancelToken, Discovery, MediaError, PresentationOffset, ProgressSink, Runtime,
+    TimestampMapper, discover_vaapi_devices,
 };
 
 mod seek;
@@ -134,6 +134,18 @@ impl Runtime {
         profile: RenderProfile,
         output: File,
         cancel: &CancelToken,
+    ) -> Result<FinalizedMedia, MediaError> {
+        self.render_with_progress(discovery, plan, profile, output, cancel, None)
+    }
+
+    pub fn render_with_progress(
+        &self,
+        discovery: &Discovery,
+        plan: &EditPlan,
+        profile: RenderProfile,
+        output: File,
+        cancel: &CancelToken,
+        mut progress: Option<&mut dyn ProgressSink>,
     ) -> Result<FinalizedMedia, MediaError> {
         let profile = self.qualify_software(discovery, profile)?;
         if plan.kept_samples() == 0 {
@@ -269,6 +281,9 @@ impl Runtime {
                         .end_of_stream()
                         .map_err(|e| MediaError::Pipeline(format!("video EOS: {e:?}")))?;
                 }
+            }
+            if progressed && let Some(progress) = progress.as_deref_mut() {
+                progress.render_progress(next_audio_sample, audio_samples, video_frames);
             }
             if input_audio_eos && input_video_eos {
                 break;

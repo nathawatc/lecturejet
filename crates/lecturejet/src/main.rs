@@ -5,9 +5,9 @@ use std::sync::{
 };
 
 use lecturejet_app::{
-    AnalysisJob, AnalyzeError, AudioMode, MediaError, PreparedRender, PublicationDisposition,
-    PublicationError, PublishMode, RenderError, RenderProfile, Runtime, SoftwareOutput,
-    discover_vaapi_devices, preflight_destination, same_file_identity,
+    AnalysisJob, AnalyzeError, AudioMode, MediaError, PreparedRender, ProgressSink,
+    PublicationDisposition, PublicationError, PublishMode, RenderError, RenderProfile, Runtime,
+    SoftwareOutput, discover_vaapi_devices, preflight_destination, same_file_identity,
 };
 use lecturejet_cli::{
     AnalysisReport, Arguments, Command, Diagnostic, DoctorOptions, OutputFormat, ProbeReport,
@@ -121,6 +121,91 @@ fn cancel_token() -> CancelToken {
     cancel
 }
 
+struct WorkflowProgress<'a> {
+    progress: &'a mut Progress,
+    analyze_total: Option<u64>,
+    render_total: Option<u64>,
+    render_workflow: bool,
+}
+
+impl<'a> WorkflowProgress<'a> {
+    fn for_analyze(progress: &'a mut Progress) -> Self {
+        Self {
+            progress,
+            analyze_total: None,
+            render_total: None,
+            render_workflow: false,
+        }
+    }
+
+    fn for_render(progress: &'a mut Progress) -> Self {
+        Self {
+            progress,
+            analyze_total: None,
+            render_total: None,
+            render_workflow: true,
+        }
+    }
+
+    fn set_render_total(&mut self, total_samples: u64) {
+        self.render_total = (total_samples > 0).then_some(total_samples);
+    }
+}
+
+impl ProgressSink for WorkflowProgress<'_> {
+    fn discovery_duration(&mut self, total_samples: Option<u64>) {
+        self.analyze_total = total_samples.filter(|total| *total > 0);
+        self.progress.phase("analyze");
+    }
+
+    fn audio_samples(&mut self, decoded_samples: u64) {
+        let osc = self.analyze_total.map(|total| {
+            let ratio = (decoded_samples as f64 / total as f64).clamp(0.0, 1.0);
+            if self.render_workflow {
+                (ratio * 20.0) as u8
+            } else {
+                (ratio * 99.0) as u8
+            }
+        });
+        let secs = decoded_samples as f64 / lecturejet_core::SAMPLE_RATE as f64;
+        self.progress.dashboard_with_osc(
+            "analyze",
+            decoded_samples,
+            self.analyze_total,
+            &format!("{secs:.1}s"),
+            osc,
+        );
+    }
+
+    fn render_progress(&mut self, source_samples: u64, _kept_samples: u64, video_frames: u64) {
+        let osc = self.render_total.map(|total| {
+            let ratio = (source_samples as f64 / total as f64).clamp(0.0, 1.0);
+            (20.0 + ratio * 79.0).min(99.0) as u8
+        });
+        self.progress.dashboard_with_osc(
+            "render",
+            source_samples,
+            self.render_total,
+            &format!("{video_frames} frames"),
+            osc,
+        );
+    }
+}
+
+fn ui_progress_mode(
+    progress: lecturejet_cli::ProgressMode,
+    format: OutputFormat,
+) -> UiProgressMode {
+    if format == OutputFormat::Json && progress == lecturejet_cli::ProgressMode::Auto {
+        return UiProgressMode::Off;
+    }
+    match progress {
+        lecturejet_cli::ProgressMode::Auto => UiProgressMode::Auto,
+        lecturejet_cli::ProgressMode::Plain => UiProgressMode::Plain,
+        lecturejet_cli::ProgressMode::Off => UiProgressMode::Off,
+    }
+}
+
 fn policy(options: ResolvedAnalysis) -> Result<SilencePolicy, String> {
     SilencePolicy::new(options.threshold, options.min_silence, options.margin)
         .ok_or_else(|| "invalid analysis policy".into())
@@ -136,22 +221,21 @@ fn analyze(input: &Path, options: lecturejet_cli::CommonOptions) -> Result<(), C
         })
         .transpose()?;
     let options = lecturejet_cli::resolve_common(options, config.as_ref());
-    let mut progress = Progress::new(match options.progress {
-        lecturejet_cli::ProgressMode::Auto => UiProgressMode::Auto,
-        lecturejet_cli::ProgressMode::Plain => UiProgressMode::Plain,
-        lecturejet_cli::ProgressMode::Off => UiProgressMode::Off,
-    });
+    let mut progress = Progress::new(ui_progress_mode(options.progress, options.format));
     progress.phase("discovery");
     let cancel = cancel_token();
-    progress.phase("analyze");
     let audio = if options.analysis.rnnoise {
         AudioMode::DenoisedMono
     } else {
         AudioMode::Mono
     };
-    let output = AnalysisJob::new(policy(options.analysis)?)
-        .analyze(input, audio, &cancel)
-        .map_err(map_analyze_error)?;
+    let output = {
+        let mut sink = WorkflowProgress::for_analyze(&mut progress);
+        AnalysisJob::new(policy(options.analysis)?)
+            .analyze_with_progress(input, audio, &cancel, Some(&mut sink))
+            .map_err(map_analyze_error)?
+    };
+    progress.finish();
     let observed = output
         .result
         .observed()
@@ -356,11 +440,7 @@ fn render(
     } else {
         None
     };
-    let mut progress = Progress::new(match options.progress {
-        lecturejet_cli::ProgressMode::Auto => UiProgressMode::Auto,
-        lecturejet_cli::ProgressMode::Plain => UiProgressMode::Plain,
-        lecturejet_cli::ProgressMode::Off => UiProgressMode::Off,
-    });
+    let mut progress = Progress::new(ui_progress_mode(options.progress, options.format));
     progress.phase("discovery");
     if options.interactive
         && options.in_place
@@ -397,10 +477,12 @@ fn render(
     } else {
         AudioMode::Mono
     };
-    progress.phase("analyze");
-    let analysis = AnalysisJob::new(policy(options.analysis)?)
-        .analyze(input, audio, &cancel)
-        .map_err(map_analyze_error)?;
+    let analysis = {
+        let mut sink = WorkflowProgress::for_render(&mut progress);
+        AnalysisJob::new(policy(options.analysis)?)
+            .analyze_with_progress(input, audio, &cancel, Some(&mut sink))
+            .map_err(map_analyze_error)?
+    };
     if analysis.discovery.video_stream_count() == 0 {
         return Err("input has no video stream".into());
     }
@@ -479,15 +561,24 @@ fn render(
     } else {
         software_profile
     };
-    let kept_samples = analysis.plan.kept_samples();
+    let source_end = analysis.plan.source_end().as_u64();
     let prepared = PreparedRender::from_analysis(analysis, profile)
         .map_err(|e| format!("render preparation failed: {e:?}"))?;
-    progress.dashboard("render", 0, Some(kept_samples), "starting");
-    progress.phase("render");
-    let outcome = prepared
-        .render_and_publish_with_mode(&destination, mode, &cancel, &CommitGate::new())
-        .map_err(map_render_error)?;
-    progress.phase("publish");
+    progress.dashboard_with_osc("render", 0, Some(source_end), "0 frames", Some(20));
+    let outcome = {
+        let mut sink = WorkflowProgress::for_render(&mut progress);
+        sink.set_render_total(source_end);
+        prepared
+            .render_and_publish_with_progress(
+                &destination,
+                mode,
+                &cancel,
+                &CommitGate::new(),
+                Some(&mut sink),
+            )
+            .map_err(map_render_error)?
+    };
+    progress.finish();
     let exit_code = if outcome.disposition == PublicationDisposition::PublishedDurable {
         0
     } else {

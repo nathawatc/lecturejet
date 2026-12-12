@@ -85,7 +85,9 @@ pub trait PcmConsumer {
     fn consume(&mut self, chunk: AudioChunk) -> Result<(), MediaError>;
 }
 pub trait ProgressSink {
+    fn discovery_duration(&mut self, _total_samples: Option<u64>) {}
     fn audio_samples(&mut self, decoded_samples: u64);
+    fn render_progress(&mut self, _source_samples: u64, _kept_samples: u64, _video_frames: u64) {}
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
