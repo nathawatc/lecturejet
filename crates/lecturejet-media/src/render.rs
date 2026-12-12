@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::fs::File;
 use std::os::fd::AsRawFd;
 use std::path::PathBuf;
@@ -167,8 +168,14 @@ impl Runtime {
             .set_state(gst::State::Playing)
             .map_err(|e| MediaError::Pipeline(format!("input playing: {e:?}")))?;
 
-        let first_audio = pull_required(&audio_sink, &input, cancel, "audio")?;
-        let first_video = pull_required(&video_sink, &input, cancel, "video")?;
+        let (mut pending_audio, mut pending_video) =
+            pull_initial_pair(&audio_sink, &video_sink, &input, cancel)?;
+        let first_audio = pending_audio
+            .pop_front()
+            .expect("pull_initial_pair returns at least one audio sample");
+        let first_video = pending_video
+            .pop_front()
+            .expect("pull_initial_pair returns at least one video sample");
         let audio_caps = first_audio
             .caps()
             .ok_or_else(|| MediaError::Pipeline("audio sample has no caps".into()))?;
@@ -233,7 +240,10 @@ impl Runtime {
                 !input_video_eos && video_src.current_level_bytes() < video_src.max_bytes();
             let mut progressed = false;
             if pull_audio {
-                if let Some(sample) = audio_sink.try_pull_sample(gst::ClockTime::from_mseconds(5)) {
+                let sample = pending_audio
+                    .pop_front()
+                    .or_else(|| audio_sink.try_pull_sample(gst::ClockTime::from_mseconds(5)));
+                if let Some(sample) = sample {
                     push_audio_sample(
                         &sample,
                         &audio_src,
@@ -256,7 +266,10 @@ impl Runtime {
                 }
             }
             if pull_video {
-                if let Some(sample) = video_sink.try_pull_sample(gst::ClockTime::from_mseconds(5)) {
+                let sample = pending_video
+                    .pop_front()
+                    .or_else(|| video_sink.try_pull_sample(gst::ClockTime::from_mseconds(5)));
+                if let Some(sample) = sample {
                     let buffer = sample.buffer().ok_or_else(|| {
                         MediaError::Pipeline("video sample without buffer".into())
                     })?;
@@ -799,26 +812,47 @@ fn sample_ceil(nanos: i128) -> Result<u64, MediaError> {
     .map_err(|_| MediaError::ArithmeticOverflow)
 }
 
-fn pull_required(
-    sink: &gst_app::AppSink,
+const MAX_STARTUP_AUDIO_SAMPLES: usize = 256;
+const MAX_STARTUP_VIDEO_SAMPLES: usize = 128;
+
+/// Pulls until both audio and video have produced at least one sample without letting
+/// the earlier stream fill its `appsink` and stall the demuxer.
+fn pull_initial_pair(
+    audio_sink: &gst_app::AppSink,
+    video_sink: &gst_app::AppSink,
     pipeline: &gst::Pipeline,
     cancel: &CancelToken,
-    name: &str,
-) -> Result<gst::Sample, MediaError> {
+) -> Result<(VecDeque<gst::Sample>, VecDeque<gst::Sample>), MediaError> {
+    let mut audio = VecDeque::new();
+    let mut video = VecDeque::new();
     loop {
         if cancel.is_cancelled() {
             return Err(MediaError::Cancelled);
         }
-        if let Some(sample) = sink.try_pull_sample(gst::ClockTime::from_mseconds(100)) {
-            return Ok(sample);
+        if audio.len() < MAX_STARTUP_AUDIO_SAMPLES
+            && let Some(sample) = audio_sink.try_pull_sample(gst::ClockTime::from_mseconds(5))
+        {
+            audio.push_back(sample);
+        }
+        if video.len() < MAX_STARTUP_VIDEO_SAMPLES
+            && let Some(sample) = video_sink.try_pull_sample(gst::ClockTime::from_mseconds(5))
+        {
+            video.push_back(sample);
+        }
+        if !audio.is_empty() && !video.is_empty() {
+            return Ok((audio, video));
         }
         if let Some(error) = bus_error(pipeline) {
             return Err(MediaError::Pipeline(error));
         }
-        if sink.is_eos() {
+        if (audio.is_empty() && audio_sink.is_eos()) || (video.is_empty() && video_sink.is_eos()) {
             return Err(MediaError::EndOfStream);
         }
-        let _ = name;
+        if audio.len() >= MAX_STARTUP_AUDIO_SAMPLES || video.len() >= MAX_STARTUP_VIDEO_SAMPLES {
+            return Err(MediaError::Pipeline(
+                "initial A/V offset exceeded bounded startup queue".into(),
+            ));
+        }
     }
 }
 
