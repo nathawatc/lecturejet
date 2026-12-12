@@ -85,7 +85,10 @@ impl PreparedRender {
         let sealed = stage?.write_and_seal(|file| {
             let finalized = runtime
                 .render(&self.discovery, &self.plan, self.profile, file, cancel)
-                .map_err(|error| PublicationError::Writer(error.to_string()))?;
+                .map_err(|error| match error {
+                    MediaError::Cancelled => PublicationError::Cancelled,
+                    other => PublicationError::Writer(other.to_string()),
+                })?;
             Ok(finalized.into_file())
         })?;
         if !self.opened.unchanged()? {
