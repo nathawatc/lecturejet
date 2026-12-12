@@ -1,67 +1,63 @@
-# Lecture Jet
+# LectureJet
 
-Linux CLI tool for conservatively removing silence from recorded lectures.
+Linux CLI tool for conservatively removing silence from recorded lectures. The Rust rewrite is
+specified by the locked documents in `docs/`; the existing Go/C implementation is a behavioral and
+performance reference only and is not a second production route.
 
-## Ownership
+## Workspace Ownership
 
-- `cmd/lecturejet/`: CLI entrypoint (`main.go`), flag definitions, argument
-  parsing, help/version (`cli.go`).
-- `internal/config/`: Configuration defaults, validation, and shared option
-  types.
-- `internal/ui/`: Interactive VAAPI GPU discovery and configuration wizard.
-- `internal/analyze/`: Audio silence detection and SIMD window metrics.
-- `internal/audio/`: Embedded RNNoise neural model assets and memory-backed
-  descriptor lifecycle.
-- `internal/timeline/`: Immutable timeline segments and source-to-output
-  timestamp mapping.
-- `internal/media/`: Go/CGO boundary, probing, audio decoding, and render
-  dispatch.
-- `internal/app/`: Analyze and render workflows, preflight checks, temporary
-  file lifecycle, and publication.
-- `native/`: Modular FFmpeg VAAPI encoder, audio decoder, and filtergraph
-  implementation.
-- `scripts/`: Synthetic fixture generator (`generate_synthetic.sh`) and
-  end-to-end integration suite (`integration.sh`).
-- `Makefile`: Build, test, race, vet, bench, and integration targets.
+- `crates/lecturejet-core/`: checked domain values, plan/timeline coordinates, cancellation and events.
+- `crates/lecturejet-analysis/`: bounded 48 kHz PCM windows and speech-first detection.
+- `crates/lecturejet-media/`: the sole owner of GStreamer, native media discovery, decode and render.
+- `crates/lecturejet-publication/`: Linux input identity, staging, sealing and durable publication.
+- `crates/lecturejet-app/`: operation sequencing and workflow proofs.
+- `crates/lecturejet-cli/`: argv/config parsing, reports and completions.
+- `crates/lecturejet-ui/`: terminal prompts and stderr progress presentation.
+- `crates/lecturejet/`: binary composition root, signals and exit status.
+- `tests/architecture_test.py`: positive dependency graph and negative closure enforcement.
+- `docs/`: locked blueprint and invariant registry. Keep these files uncommitted until the rewrite complete.
+
+The only allowed production dependency edges are the ones in `docs/ARCHITECTURE.md`. In particular,
+only `lecturejet-media` directly declares GStreamer bindings; no crate uses raw FFI, `libc`, FFmpeg,
+GES, or an async executor. No public API exposes a third-party type. Workspace lints forbid unsafe
+Rust in every member.
 
 ## Core Rules
 
-- **Speech First**: Prioritize preserving speech over maximizing cut duration.
-  Short pauses are intentional cadence.
-- **Bounded Streaming**: Stream all media in bounded chunks. Never buffer full
-  streams or unbounded metrics in memory.
-- **Atomic Publication**: Render to a temporary file in the destination
-  directory (`.output.mp4.lecturejet-*.mp4`). Support automatic output naming
-  (`<input>.out.mp4`) and require `--force` to overwrite existing destinations
-  or replace input in-place. Publish atomically via rename.
-- **Style & Compatibility**: Format Go code with tabs (`gofmt -w`). Maintain
-  usable non-CGO stubs for `CGO_ENABLED=0` builds.
+- **Speech first:** preserve speech and intentional cadence before maximizing removed silence.
+- **Bounded streaming:** never buffer a complete media stream or unbounded metrics.
+- **One native owner:** media owns GStreamer lifetimes and exposes domain receipts only.
+- **Typed ownership:** use private fields and consuming transitions for input identity, plans, stages,
+  sealing, cancellation and publication.
+- **Atomic publication:** stage in the destination directory, seal and sync before publication, and
+  report visible/durable/uncertain outcomes without blind retries.
+- **Idiomatic Rust:** format with `cargo fmt`; keep public surfaces small and document non-obvious
+  ownership constraints.
 
-## Disclosed Reference
+## Verification Workflow
 
-- **Native C & CGO Bridge**: Consult [`native/AGENTS.md`](native/AGENTS.md)
-  when editing `native/` or `internal/media/` for FFmpeg ownership, CGO memory,
-  hardware scaling, decoupled encoding, and VAAPI pipeline rules.
-- **Audio Pipeline & Timeline**: Consult [`internal/AGENTS.md`](internal/AGENTS.md)
-  when editing `internal/analyze/`, `internal/audio/`, `internal/app/`, or
-  `internal/timeline/` for 48 kHz alignment, AVX2 SIMD metrics, embedded models,
-  PTS mapping, and progress reporting.
+Focused pure-workspace checks do not require GStreamer development packages:
 
-## Verification
+```bash
+make architecture-test
+make rust-check
+make rust-test
+make rust-vet
+cargo fmt --all -- --check
+```
 
-Run focused checks during development, then execute all verification targets
-before committing:
+The full rewrite gates are defined in `docs/REWRITE_PLAN.md` and the invariant status is tracked in
+`docs/INVARIANTS.md`. Do not mark a runtime qualification gate complete from a unit test alone.
+Run native/media and integration checks only when their required Linux GStreamer tuple is available.
+The Go/C checks remain reference qualification commands while they are still present:
 
 ```bash
 make native-check
-make test
 make test-race
-make vet
 make bench
 make build
 make integration
-CGO_ENABLED=0 go test ./cmd/lecturejet ./internal/...
-gofmt -w <changed Go files>
 ```
 
-All targets must pass with zero failures and zero warnings.
+Create focused Conventional Commits for verified implementation changes. Never commit or push the
+locked `docs/` tree during the rewrite.

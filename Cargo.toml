@@ -1,0 +1,48 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/lecturejet-core",
+    "crates/lecturejet-analysis",
+    "crates/lecturejet-media",
+    "crates/lecturejet-publication",
+    "crates/lecturejet-app",
+    "crates/lecturejet-cli",
+    "crates/lecturejet-ui",
+    "crates/lecturejet",
+]
+
+[workspace.package]
+edition = "2024"
+rust-version = "1.92"
+license = "Unlicense"
+
+
+[workspace.dependencies]
+lecturejet-core = { path = "crates/lecturejet-core" }
+lecturejet-analysis = { path = "crates/lecturejet-analysis" }
+lecturejet-media = { path = "crates/lecturejet-media" }
+lecturejet-publication = { path = "crates/lecturejet-publication" }
+lecturejet-app = { path = "crates/lecturejet-app" }
+lecturejet-cli = { path = "crates/lecturejet-cli" }
+lecturejet-ui = { path = "crates/lecturejet-ui" }
+clap = { version = "4.5", features = ["derive"] }
+clap_complete = "4.5"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.9"
+crossterm = { version = "0.29", default-features = false, features = ["events"] }
+signal-hook = "0.3"
+rustix = { version = "1", default-features = false, features = ["fs"] }
+gstreamer = { version = "0.25", package = "gstreamer" }
+gstreamer-app = { version = "0.25", package = "gstreamer-app" }
+gstreamer-audio = { version = "0.25", package = "gstreamer-audio" }
+gstreamer-video = { version = "0.25", package = "gstreamer-video" }
+gstreamer-pbutils = { version = "0.25", package = "gstreamer-pbutils" }
+gstreamer-allocators = { version = "0.25", package = "gstreamer-allocators" }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_debug_implementations = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }

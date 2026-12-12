@@ -1,0 +1,16 @@
+[package]
+name = "lecturejet"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+lecturejet-core.workspace = true
+lecturejet-cli.workspace = true
+lecturejet-ui.workspace = true
+lecturejet-app.workspace = true
+signal-hook.workspace = true
+
+[lints]
+workspace = true
