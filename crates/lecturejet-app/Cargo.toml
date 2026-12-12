@@ -1,0 +1,19 @@
+[package]
+name = "lecturejet-app"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+lecturejet-core.workspace = true
+lecturejet-analysis.workspace = true
+lecturejet-media.workspace = true
+lecturejet-publication.workspace = true
+
+[[bench]]
+name = "audio_analysis"
+harness = false
+
+[lints]
+workspace = true

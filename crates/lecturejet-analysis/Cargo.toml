@@ -1,0 +1,16 @@
+[package]
+name = "lecturejet-analysis"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+lecturejet-core.workspace = true
+
+[[bench]]
+name = "detector"
+harness = false
+
+[lints]
+workspace = true

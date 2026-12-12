@@ -1,0 +1,16 @@
+[package]
+name = "lecturejet-media"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+lecturejet-core.workspace = true
+gstreamer.workspace = true
+gstreamer-app.workspace = true
+gstreamer-pbutils.workspace = true
+
+
+[lints]
+workspace = true

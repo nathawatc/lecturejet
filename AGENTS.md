@@ -1,67 +1,72 @@
-# Lecture Jet
+# LectureJet
 
-Linux CLI tool for conservatively removing silence from recorded lectures.
+Guidelines and invariants for agents working in this workspace. Read `Cargo.toml`, `crates/`, and
+`README.md` directly for crate layout, lints, and user defaults.
 
-## Ownership
+## Architecture
 
-- `cmd/lecturejet/`: CLI entrypoint (`main.go`), flag definitions, argument
-  parsing, help/version (`cli.go`).
-- `internal/config/`: Configuration defaults, validation, and shared option
-  types.
-- `internal/ui/`: Interactive VAAPI GPU discovery and configuration wizard.
-- `internal/analyze/`: Audio silence detection and SIMD window metrics.
-- `internal/audio/`: Embedded RNNoise neural model assets and memory-backed
-  descriptor lifecycle.
-- `internal/timeline/`: Immutable timeline segments and source-to-output
-  timestamp mapping.
-- `internal/media/`: Go/CGO boundary, probing, audio decoding, and render
-  dispatch.
-- `internal/app/`: Analyze and render workflows, preflight checks, temporary
-  file lifecycle, and publication.
-- `native/`: Modular FFmpeg VAAPI encoder, audio decoder, and filtergraph
-  implementation.
-- `scripts/`: Synthetic fixture generator (`generate_synthetic.sh`) and
-  end-to-end integration suite (`integration.sh`).
-- `Makefile`: Build, test, race, vet, bench, and integration targets.
+- **Single media owner:** `lecturejet-media` is the only crate that depends on GStreamer or names
+  plugin factories or caps. Keep all other crates GStreamer-free so they build and test without
+  native media libraries.
+- **Clean boundaries:** Keep public APIs free of third-party types. Use explicit GStreamer graphs
+  and synchronous threads—never add FFmpeg/`gst-libav`, GES, raw FFI, `libc`, or an async executor.
+- **Typed lifecycles:** Enforce open → analyze → stage → seal → commit transitions through private
+  fields and consuming types so partial or mismatched outputs cannot be published.
 
-## Core Rules
+## Media and Analysis
 
-- **Speech First**: Prioritize preserving speech over maximizing cut duration.
-  Short pauses are intentional cadence.
-- **Bounded Streaming**: Stream all media in bounded chunks. Never buffer full
-  streams or unbounded metrics in memory.
-- **Atomic Publication**: Render to a temporary file in the destination
-  directory (`.output.mp4.lecturejet-*.mp4`). Support automatic output naming
-  (`<input>.out.mp4`) and require `--force` to overwrite existing destinations
-  or replace input in-place. Publish atomically via rename.
-- **Style & Compatibility**: Format Go code with tabs (`gofmt -w`). Maintain
-  usable non-CGO stubs for `CGO_ENABLED=0` builds.
+- **Speech first:** Preserve speech, short pauses, gaps, and all-silent inputs rather than dropping
+  uncertain audio. Keep silence detection partition-invariant across arbitrary buffer splits, with
+  quiet defined strictly below threshold (equality is speech).
+- **Bounded streaming:** Enforce backpressure on `appsink`/`appsrc` queues and keep cuts and
+  durations within checked caps. Stream incrementally rather than buffering full media or per-frame
+  metrics.
+- **Audio & RNNoise:** Analysis decodes only the selected audio stream, never video. Run
+  `audiornnoise` as one continuous forward pass with `voice-activity-threshold=0` (boolean only;
+  keep state intact across cuts and fail explicitly if unavailable). Sample count alone does not
+  prove signal alignment.
+- **Video & VAAPI:** Select video by decoded display intervals (not packet DTS), preserving VFR,
+  track offsets, and frames before `audio_origin` on the shared kept-prefix clock. Modern GStreamer
+  `va` factories bind devices at registration (`va<suffix>` verified via read-only `device-path`;
+  secondary nodes use `va<renderD...><suffix>`). Keep pinned codec/hardware/device choices pinned,
+  fall back only before the first accepted output buffer, and claim zero-copy only with
+  allocator/driver evidence.
+- **Descriptor lifetimes:** Feed pinned inputs via `/proc/self/fd/N` while the input handle stays
+  open. `fdsink` borrows the staged fd without owning it; transition pipelines to `NULL` before
+  syncing or closing.
 
-## Disclosed Reference
+## Publication and Cancellation
 
-- **Native C & CGO Bridge**: Consult [`native/AGENTS.md`](native/AGENTS.md)
-  when editing `native/` or `internal/media/` for FFmpeg ownership, CGO memory,
-  hardware scaling, decoupled encoding, and VAAPI pipeline rules.
-- **Audio Pipeline & Timeline**: Consult [`internal/AGENTS.md`](internal/AGENTS.md)
-  when editing `internal/analyze/`, `internal/audio/`, `internal/app/`, or
-  `internal/timeline/` for 48 kHz alignment, AVX2 SIMD metrics, embedded models,
-  PTS mapping, and progress reporting.
+- **Safe I/O:** Open inputs read-only and non-blocking (avoids FIFO hangs), verify regular-file
+  identity (`fstat` and path `stat`) before commit, and reject symlinks, directories, or special
+  files as destinations.
+- **Atomic staging:** Stage privately in a sibling directory beside the destination, flush and
+  `fsync` the file and stage directory before atomic rename/hard-link, then `fsync` the parent
+  directory. Clean up owned stages on `Drop`.
+- **Commit arbitration:** Arbitrate cancellation against commit through a one-use gate. Once
+  committed, finish cleanup and sync and report the durability outcome rather than deleting visible
+  output or retrying blindly.
+
+## CLI and UI
+
+- **Stream separation:** Write only results (text summary or schema-versioned JSON) to stdout; send
+  prompts, throttled progress (≤ 10 Hz, OSC 9;4), and diagnostics to stderr.
+- **Precedence & fast paths:** Resolve options as CLI flags → explicit `--config` TOML → interactive
+  wizard → built-in defaults. Exit `--help`, `--version`, and `completions` without initializing
+  GStreamer or reading config.
+- **Exit codes:** `0` durable success, `1` workflow error, `2` usage/config error, `3` visible
+  output with durability/cleanup warning, `130` cancelled or declined in-place confirmation.
 
 ## Verification
 
-Run focused checks during development, then execute all verification targets
-before committing:
-
-```bash
-make native-check
-make test
-make test-race
-make vet
-make bench
-make build
-make integration
-CGO_ENABLED=0 go test ./cmd/lecturejet ./internal/...
-gofmt -w <changed Go files>
+```sh
+rumdl check .
+cargo check --locked --workspace --all-targets
+cargo test --locked --workspace
+cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo fmt --all -- --check
 ```
 
-All targets must pass with zero failures and zero warnings.
+Run `LECTUREJET_RENDER=1 LECTUREJET_REAL_MEDIA=1 cargo test --locked --workspace` when GStreamer
+plugins are available. Qualify hardware VAAPI and runtime plugin tuples on the target host rather
+than inferring them from unit tests. Use focused Conventional Commits for verified changes.

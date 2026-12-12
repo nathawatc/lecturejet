@@ -1,7 +1,0 @@
-//go:build !amd64
-
-package analyze
-
-func sumSquares(samples []float32) float64 {
-	return sumSquaresGeneric(samples)
-}
