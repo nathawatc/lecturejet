@@ -5,7 +5,7 @@ use std::any::TypeId;
 use std::path::Path;
 
 use lecturejet_analysis::{AnalysisError, AnalysisResult, Detector, PcmSpan};
-use lecturejet_core::{EditPlan, SampleIndex48k, SilencePolicy};
+use lecturejet_core::{EditPlan, SampleIndex48k, SampleSpan, SilencePolicy};
 use lecturejet_media::{AudioMode, CancelToken, MediaError, PcmConsumer, Runtime};
 
 pub fn owner_boundary_marker() -> usize {
@@ -77,7 +77,12 @@ impl AnalysisJob {
             result
                 .silences()
                 .iter()
-                .map(|silence| silence.span())
+                .filter_map(|silence| {
+                    let span = silence.span();
+                    let start = span.start().max(observed.start());
+                    let end = span.end().min(observed.end());
+                    SampleSpan::new(start, end)
+                })
                 .collect()
         };
         let plan = EditPlan::from_detected_cuts(observed.end(), &cuts)?;
