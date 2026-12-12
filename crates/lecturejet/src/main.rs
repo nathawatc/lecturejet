@@ -28,6 +28,12 @@ impl CliError {
             message: message.into(),
         }
     }
+    fn usage(message: impl Into<String>) -> Self {
+        Self {
+            code: 2,
+            message: message.into(),
+        }
+    }
     fn cancelled(message: impl Into<String>) -> Self {
         Self {
             code: 130,
@@ -87,7 +93,7 @@ fn main() {
         } => probe(&input, output.format, check_render)
             .map(|()| 0)
             .map_err(CliError::from),
-        Command::Doctor { options } => doctor(options).map(|()| 0).map_err(CliError::from),
+        Command::Doctor { options } => doctor(options).map(|()| 0),
         Command::Render {
             input,
             output,
@@ -346,18 +352,19 @@ fn policy(options: ResolvedAnalysis) -> Result<SilencePolicy, String> {
     SilencePolicy::new(options.threshold, options.min_silence, options.margin)
         .ok_or_else(|| "invalid analysis policy".into())
 }
-fn load_config(path: Option<&Path>) -> Result<Option<lecturejet_cli::ConfigFile>, String> {
+fn load_config(path: Option<&Path>) -> Result<Option<lecturejet_cli::ConfigFile>, CliError> {
     path.map(|path| {
         std::fs::read_to_string(path)
-            .map_err(|error| error.to_string())
-            .and_then(|text| lecturejet_cli::parse_config(&text))
+            .map_err(|error| CliError::usage(error.to_string()))
+            .and_then(|text| lecturejet_cli::parse_config(&text).map_err(CliError::usage))
     })
     .transpose()
 }
 
 fn analyze(input: &Path, options: lecturejet_cli::CommonOptions) -> Result<(), CliError> {
     let config = load_config(options.config.as_deref())?;
-    let options = lecturejet_cli::resolve_common(options, config.as_ref())?;
+    let options =
+        lecturejet_cli::resolve_common(options, config.as_ref()).map_err(CliError::usage)?;
     let mut progress = Progress::new(ui_progress_mode(options.progress, options.format));
     progress.phase("discovery");
     let cancel = cancel_token();
@@ -368,7 +375,7 @@ fn analyze(input: &Path, options: lecturejet_cli::CommonOptions) -> Result<(), C
     };
     let output = {
         let mut sink = WorkflowProgress::for_analyze(&mut progress);
-        AnalysisJob::new(policy(options.analysis)?)
+        AnalysisJob::new(policy(options.analysis).map_err(CliError::usage)?)
             .analyze_with_progress(input, audio, &cancel, Some(&mut sink))
             .map_err(map_analyze_error)?
     };
@@ -453,9 +460,10 @@ fn probe(input: &Path, format: OutputFormat, check_render: bool) -> Result<(), S
     }
     Ok(())
 }
-fn doctor(options: DoctorOptions) -> Result<(), String> {
+fn doctor(options: DoctorOptions) -> Result<(), CliError> {
     let config = load_config(options.config.as_deref())?;
-    let (profile, format) = lecturejet_cli::resolve_doctor(options.clone(), config.as_ref())?;
+    let (profile, format) = lecturejet_cli::resolve_doctor(options.clone(), config.as_ref())
+        .map_err(CliError::usage)?;
     let runtime = Runtime::initialize().map_err(|e| format!("GStreamer unavailable: {e}"))?;
     let mut checks = Vec::new();
     for name in [
@@ -511,17 +519,17 @@ fn doctor(options: DoctorOptions) -> Result<(), String> {
     if let Some(device) = profile.vaapi_device
         && !va_nodes.iter().any(|candidate| candidate == &device)
     {
-        return Err(format!(
+        return Err(CliError::workflow(format!(
             "VAAPI device is not an available render node: {}",
             device.display()
-        ));
+        )));
     }
     if let Some(output_dir) = options.output_dir {
         if !output_dir.is_dir() {
-            return Err(format!(
+            return Err(CliError::workflow(format!(
                 "doctor output directory is not a directory: {}",
                 output_dir.display()
-            ));
+            )));
         }
         checks.push(format!(
             "output directory: ready ({})",
@@ -555,7 +563,9 @@ fn render(
 ) -> Result<i32, CliError> {
     let config = load_config(options.config.as_deref())?;
     if options.in_place && explicit_output.is_some() {
-        return Err("--in-place cannot be combined with an output path".into());
+        return Err(CliError::usage(
+            "--in-place cannot be combined with an output path",
+        ));
     }
     let pinned_output = if options.in_place {
         Some(input)
@@ -563,14 +573,16 @@ fn render(
         explicit_output
     };
     let mut options =
-        lecturejet_cli::resolve_render_for_output(options, config.as_ref(), pinned_output)?;
+        lecturejet_cli::resolve_render_for_output(options, config.as_ref(), pinned_output)
+            .map_err(CliError::usage)?;
     if !options.interactive && !options.non_interactive && lecturejet_ui::terminals_usable() {
         options.interactive = true;
     }
     if options.interactive {
         wizard(&mut options, pinned_output)?;
-        lecturejet_cli::validate_output_container(options.container, pinned_output)?;
-        lecturejet_cli::validate_options(&options)?;
+        lecturejet_cli::validate_output_container(options.container, pinned_output)
+            .map_err(CliError::usage)?;
+        lecturejet_cli::validate_options(&options).map_err(CliError::usage)?;
     }
 
     if options.interactive
@@ -604,9 +616,9 @@ fn render(
     if !options.in_place
         && same_file_identity(input, &destination).map_err(|e| format!("preflight failed: {e}"))?
     {
-        return Err(
-            "output refers to the input file; use --in-place to replace the source file".into(),
-        );
+        return Err(CliError::usage(
+            "output refers to the input file; use --in-place to replace the source file",
+        ));
     }
     preflight_destination(&destination, mode).map_err(|e| format!("preflight failed: {e}"))?;
     let cancel = cancel_token();
@@ -617,7 +629,7 @@ fn render(
     };
     let analysis = {
         let mut sink = WorkflowProgress::for_render(&mut progress);
-        AnalysisJob::new(policy(options.analysis)?)
+        AnalysisJob::new(policy(options.analysis).map_err(CliError::usage)?)
             .analyze_with_progress(input, audio, &cancel, Some(&mut sink))
             .map_err(map_analyze_error)?
     };
