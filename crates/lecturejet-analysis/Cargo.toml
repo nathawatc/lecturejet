@@ -8,5 +8,9 @@ license.workspace = true
 [dependencies]
 lecturejet-core.workspace = true
 
+[[bench]]
+name = "detector"
+harness = false
+
 [lints]
 workspace = true

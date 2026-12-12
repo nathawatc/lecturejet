@@ -1,6 +1,8 @@
-#![doc = "Bounded, partition-independent PCM analysis."]
+#![doc = "Bounded, partition-independent streaming PCM analysis."]
 
 use lecturejet_core::{SampleIndex48k, SampleSpan, SilencePolicy};
+
+pub const WINDOW_SAMPLES: u64 = 480;
 
 #[derive(Clone, Copy, Debug)]
 pub struct PcmSpan<'a> {
@@ -12,86 +14,248 @@ pub struct PcmSpan<'a> {
 pub struct DetectedSilence {
     span: SampleSpan,
 }
-
 impl DetectedSilence {
     pub const fn span(self) -> SampleSpan {
         self.span
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AnalysisError {
+    DiscontinuousInput,
+    NonFiniteSample,
+    ArithmeticOverflow,
+    NoSamples,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AnalysisResult {
+    silences: Vec<DetectedSilence>,
+    observed: Option<SampleSpan>,
+    all_silent: bool,
+}
+impl AnalysisResult {
+    pub fn silences(&self) -> &[DetectedSilence] {
+        &self.silences
+    }
+    pub const fn observed(&self) -> Option<SampleSpan> {
+        self.observed
+    }
+    pub const fn all_silent(&self) -> bool {
+        self.all_silent
+    }
+    pub fn into_silences(self) -> Vec<DetectedSilence> {
+        self.silences
+    }
+}
+
 #[derive(Debug)]
 pub struct Detector {
     policy: SilencePolicy,
-    next_sample: u64,
+    next_sample: Option<u64>,
+    window_start: u64,
+    window_count: u64,
+    window_energy: f64,
     quiet_start: Option<u64>,
     silences: Vec<DetectedSilence>,
+    observed_start: Option<u64>,
+    observed_end: Option<u64>,
+    saw_non_quiet: bool,
 }
 
 impl Detector {
     pub fn new(policy: SilencePolicy) -> Self {
         Self {
             policy,
-            next_sample: 0,
+            next_sample: None,
+            window_start: 0,
+            window_count: 0,
+            window_energy: 0.0,
             quiet_start: None,
             silences: Vec::new(),
+            observed_start: None,
+            observed_end: None,
+            saw_non_quiet: false,
         }
     }
 
-    pub fn consume(&mut self, pcm: PcmSpan<'_>) {
+    pub fn consume(&mut self, pcm: PcmSpan<'_>) -> Result<(), AnalysisError> {
+        let start = pcm.start.as_u64();
+        if let Some(next) = self.next_sample {
+            if start < next {
+                return Err(AnalysisError::DiscontinuousInput);
+            }
+            if start > next {
+                self.finish_window();
+                self.finish_quiet(next)?;
+                self.next_sample = Some(start);
+                self.reset_window(start);
+            }
+        } else {
+            self.next_sample = Some(start);
+            self.observed_start = Some(start);
+            self.reset_window(start);
+        }
         for (offset, sample) in pcm.samples.iter().copied().enumerate() {
-            let quiet = sample.abs() < threshold_amplitude(self.policy.threshold_dbfs());
-            let position = pcm.start.as_u64() + offset as u64;
-            if quiet {
-                self.quiet_start.get_or_insert(position);
-            } else {
-                self.finish_quiet(position);
+            if !sample.is_finite() {
+                return Err(AnalysisError::NonFiniteSample);
             }
-            self.next_sample = position.saturating_add(1);
+            let position = start
+                .checked_add(offset as u64)
+                .ok_or(AnalysisError::ArithmeticOverflow)?;
+            // A chunk can end anywhere; the window state, not the chunk boundary, owns the cursor.
+            if position != self.next_sample.expect("cursor initialized") {
+                return Err(AnalysisError::DiscontinuousInput);
+            }
+            self.window_energy += f64::from(sample) * f64::from(sample);
+            self.window_count += 1;
+            self.next_sample = Some(
+                position
+                    .checked_add(1)
+                    .ok_or(AnalysisError::ArithmeticOverflow)?,
+            );
+            self.observed_end = self.next_sample;
+            let boundary = position
+                .checked_add(1)
+                .ok_or(AnalysisError::ArithmeticOverflow)?;
+            let window_end = self
+                .window_start
+                .checked_add(WINDOW_SAMPLES)
+                .ok_or(AnalysisError::ArithmeticOverflow)?;
+            if boundary >= window_end {
+                self.finish_window();
+                self.reset_window(boundary);
+            }
         }
+        Ok(())
     }
 
-    pub fn finish(mut self) -> Vec<DetectedSilence> {
-        self.finish_quiet(self.next_sample);
-        self.silences
-    }
-
-    fn finish_quiet(&mut self, end: u64) {
-        let Some(start) = self.quiet_start.take() else {
-            return;
-        };
-        if end.saturating_sub(start) >= self.policy.min_silence_samples() {
-            let margin = self.policy.margin_samples();
-            let start = start.saturating_sub(margin);
-            let end = end.saturating_add(margin);
-            if let Some(span) =
+    pub fn finish(mut self) -> Result<AnalysisResult, AnalysisError> {
+        if self.observed_start.is_none() {
+            return Err(AnalysisError::NoSamples);
+        }
+        self.finish_window();
+        if let Some(end) = self.next_sample {
+            self.finish_quiet(end)?;
+        }
+        let observed = match (self.observed_start, self.observed_end) {
+            (Some(start), Some(end)) => {
                 SampleSpan::new(SampleIndex48k::new(start), SampleIndex48k::new(end))
-            {
-                self.silences.push(DetectedSilence { span });
             }
+            _ => None,
+        };
+        Ok(AnalysisResult {
+            silences: self.silences,
+            observed,
+            all_silent: !self.saw_non_quiet,
+        })
+    }
+
+    fn reset_window(&mut self, start: u64) {
+        self.window_start = start;
+        self.window_count = 0;
+        self.window_energy = 0.0;
+    }
+
+    fn finish_window(&mut self) {
+        if self.window_count == 0 {
+            return;
+        }
+        let quiet =
+            self.window_energy / (self.window_count as f64) < self.policy.threshold_squared();
+        let end = self.window_start.saturating_add(self.window_count);
+        if quiet {
+            self.quiet_start.get_or_insert(self.window_start);
+        } else {
+            self.saw_non_quiet = true;
+            let _ = self.finish_quiet_unchecked(self.window_start);
+        }
+        if !quiet && self.quiet_start.is_some() {
+            let _ = self.finish_quiet_unchecked(self.window_start);
+        }
+        // A non-quiet window is a hard boundary. A quiet window is extended only by its observed samples.
+        if quiet {
+            self.next_sample = self.next_sample.or(Some(end));
         }
     }
-}
 
-fn threshold_amplitude(dbfs: f32) -> f32 {
-    10.0_f32.powf(dbfs / 20.0)
+    fn finish_quiet_unchecked(&mut self, end: u64) -> Option<()> {
+        let start = self.quiet_start.take()?;
+        if end.saturating_sub(start) < self.policy.min_silence_samples() {
+            return Some(());
+        }
+        let cut_start = start.saturating_sub(self.policy.margin_samples());
+        let cut_end = end.checked_add(self.policy.margin_samples())?;
+        let span = SampleSpan::new(SampleIndex48k::new(cut_start), SampleIndex48k::new(cut_end))?;
+        self.silences.push(DetectedSilence { span });
+        Some(())
+    }
+
+    fn finish_quiet(&mut self, end: u64) -> Result<(), AnalysisError> {
+        if self.quiet_start.is_some() && end.checked_add(self.policy.margin_samples()).is_none() {
+            return Err(AnalysisError::ArithmeticOverflow);
+        }
+        let _ = self.finish_quiet_unchecked(end);
+        Ok(())
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn pcm(start: u64, values: &[f32]) -> PcmSpan<'_> {
+        PcmSpan {
+            start: SampleIndex48k::new(start),
+            samples: values,
+        }
+    }
 
     #[test]
-    fn partitions_do_not_change_quiet_run_detection() {
+    fn rms_is_partition_invariant_and_uses_strict_threshold() {
+        let policy = SilencePolicy::new(-38.0, 450, 150).unwrap();
+        let quiet = vec![0.0; 21_600];
+        let mut one = Detector::new(policy);
+        one.consume(pcm(0, &quiet)).unwrap();
+        let expected = one.finish().unwrap().into_silences();
+        let mut split = Detector::new(policy);
+        for (i, chunk) in quiet.chunks(137).enumerate() {
+            split.consume(pcm((i * 137) as u64, chunk)).unwrap();
+        }
+        assert_eq!(split.finish().unwrap().into_silences(), expected);
+        assert_eq!(expected[0].span().start().as_u64(), 0);
+        assert_eq!(expected[0].span().end().as_u64(), 28_800);
+    }
+
+    #[test]
+    fn gaps_do_not_join_quiet_material() {
         let policy = SilencePolicy::new(-38.0, 10, 0).unwrap();
         let mut detector = Detector::new(policy);
-        detector.consume(PcmSpan {
-            start: SampleIndex48k::new(0),
-            samples: &[0.0; 240],
-        });
-        detector.consume(PcmSpan {
-            start: SampleIndex48k::new(240),
-            samples: &[0.0; 240],
-        });
-        assert_eq!(detector.finish().len(), 1);
+        detector.consume(pcm(0, &[0.0; 480])).unwrap();
+        detector.consume(pcm(960, &[0.0; 480])).unwrap();
+        assert_eq!(detector.finish().unwrap().silences().len(), 2);
+    }
+
+    #[test]
+    fn empty_input_is_a_structured_failure() {
+        let policy = SilencePolicy::new(-38.0, 10, 0).unwrap();
+        assert_eq!(
+            Detector::new(policy).finish(),
+            Err(AnalysisError::NoSamples)
+        );
+    }
+
+    #[test]
+    fn nonfinite_and_overlap_are_failures() {
+        let policy = SilencePolicy::new(-38.0, 10, 0).unwrap();
+        let mut detector = Detector::new(policy);
+        assert_eq!(
+            detector.consume(pcm(0, &[f32::NAN])),
+            Err(AnalysisError::NonFiniteSample)
+        );
+        detector.consume(pcm(0, &[0.0; 4])).unwrap();
+        assert_eq!(
+            detector.consume(pcm(2, &[0.0])),
+            Err(AnalysisError::DiscontinuousInput)
+        );
     }
 }
