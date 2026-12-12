@@ -7,7 +7,8 @@ use std::sync::{
 use lecturejet_app::{
     AnalysisJob, AnalyzeError, AudioMode, MediaError, PreparedRender, ProgressSink,
     PublicationDisposition, PublicationError, PublishMode, RenderError, RenderProfile, Runtime,
-    SoftwareOutput, discover_vaapi_devices, preflight_destination, same_file_identity,
+    SoftwareOutput, discover_vaapi_devices, preflight_destination, probe_stage_dir,
+    same_file_identity,
 };
 use lecturejet_cli::{
     AnalysisReport, Arguments, Command, Diagnostic, DoctorOptions, OutputFormat, ProbeReport,
@@ -90,9 +91,7 @@ fn main() {
             input,
             output,
             check_render,
-        } => probe(&input, output.format, check_render)
-            .map(|()| 0)
-            .map_err(CliError::from),
+        } => probe(&input, output.format, check_render).map(|()| 0),
         Command::Doctor { options } => doctor(options).map(|()| 0),
         Command::Render {
             input,
@@ -411,20 +410,27 @@ fn analyze(input: &Path, options: lecturejet_cli::CommonOptions) -> Result<(), C
     }
     Ok(())
 }
-fn probe(input: &Path, format: OutputFormat, check_render: bool) -> Result<(), String> {
+fn probe(input: &Path, format: OutputFormat, check_render: bool) -> Result<(), CliError> {
     let runtime = Runtime::initialize().map_err(|e| format!("media initialization failed: {e}"))?;
     let discovery = runtime
         .discover(input)
         .map_err(|e| format!("probe failed: {e}"))?;
     if check_render {
-        let profile = RenderProfile {
-            output: SoftwareOutput::Mp4H264Aac,
-            audio: AudioMode::Mono,
-            vaapi_device: None,
-        };
-        runtime
-            .qualify_software(&discovery, profile)
-            .map_err(|error| format!("render qualification failed: {error}"))?;
+        if discovery.video_stream_count() == 0 {
+            return Err("render qualification failed: NoVideoStream".into());
+        }
+        resolve_render_route(
+            lecturejet_cli::Container::Mp4,
+            lecturejet_cli::VideoCodec::Auto,
+            lecturejet_cli::HardwarePolicy::Prefer,
+            None,
+            AudioMode::Mono,
+            &runtime,
+            false,
+        )
+        .map_err(|error| {
+            CliError::workflow(format!("render qualification failed: {}", error.message))
+        })?;
     }
     let report = Report {
         schema_version: 1,
@@ -511,26 +517,22 @@ fn doctor(options: DoctorOptions) -> Result<(), CliError> {
                 .join(", ")
         }
     ));
-    if profile.hardware == lecturejet_cli::HardwarePolicy::Require && va_nodes.is_empty() {
-        return Err(
-            "hardware policy requires VAAPI, but no /dev/dri/renderD* nodes are available".into(),
-        );
-    }
-    if let Some(device) = profile.vaapi_device
-        && !va_nodes.iter().any(|candidate| candidate == &device)
-    {
-        return Err(CliError::workflow(format!(
-            "VAAPI device is not an available render node: {}",
-            device.display()
-        )));
-    }
+    let resolved_route = resolve_render_route(
+        profile.container,
+        profile.video_codec,
+        profile.hardware,
+        profile.vaapi_device.as_deref(),
+        AudioMode::Mono,
+        &runtime,
+        false,
+    )?;
     if let Some(output_dir) = options.output_dir {
-        if !output_dir.is_dir() {
-            return Err(CliError::workflow(format!(
-                "doctor output directory is not a directory: {}",
+        probe_stage_dir(&output_dir).map_err(|error| {
+            CliError::workflow(format!(
+                "doctor output directory is not writable ({}): {error}",
                 output_dir.display()
-            )));
-        }
+            ))
+        })?;
         checks.push(format!(
             "output directory: ready ({})",
             output_dir.display()
@@ -539,6 +541,10 @@ fn doctor(options: DoctorOptions) -> Result<(), CliError> {
     checks.push(format!("selected container: {:?}", profile.container));
     checks.push(format!("selected video codec: {:?}", profile.video_codec));
     checks.push(format!("selected hardware policy: {:?}", profile.hardware));
+    checks.push(format!(
+        "qualified render route: {}",
+        render_stage_label(&resolved_route)
+    ));
     if format == OutputFormat::Json {
         let report = Report {
             schema_version: 1,
@@ -792,57 +798,95 @@ fn va_candidates_for(
     }
 }
 
-fn select_render_profile(
-    options: &ResolvedRender,
+fn resolve_render_route(
+    container: lecturejet_cli::Container,
+    video_codec: lecturejet_cli::VideoCodec,
+    hardware: lecturejet_cli::HardwarePolicy,
+    vaapi_device: Option<&Path>,
     audio: AudioMode,
-    analysis: &lecturejet_app::AnalysisOutput,
+    runtime: &Runtime,
+    warn_fallback: bool,
 ) -> Result<RenderProfile, CliError> {
-    let requested_va = options.hardware == lecturejet_cli::HardwarePolicy::Require
-        || options.vaapi_device.is_some();
-    if options.hardware == lecturejet_cli::HardwarePolicy::Off {
-        return Ok(RenderProfile {
-            output: software_output_for(options.container, options.video_codec)?,
+    let requested_va =
+        hardware == lecturejet_cli::HardwarePolicy::Require || vaapi_device.is_some();
+    if hardware == lecturejet_cli::HardwarePolicy::Off {
+        let candidate = RenderProfile {
+            output: software_output_for(container, video_codec)?,
             audio,
             vaapi_device: None,
+        };
+        return runtime.qualify_profile(candidate).map_err(|error| {
+            CliError::workflow(format!("software qualification failed: {error}"))
         });
     }
-    let va_candidates = va_candidates_for(options.container, options.video_codec);
+    let va_candidates = va_candidates_for(container, video_codec);
     if !va_candidates.is_empty() {
-        let runtime = Runtime::initialize().map_err(|e| format!("media init failed: {e}"))?;
         let mut last_error = None;
         for &candidate_output in va_candidates {
             let candidate = RenderProfile {
                 output: candidate_output,
                 audio,
-                vaapi_device: options.vaapi_device.clone(),
+                vaapi_device: vaapi_device.map(Path::to_owned),
             };
-            match runtime.qualify_software(&analysis.discovery, candidate) {
+            match runtime.qualify_profile(candidate) {
                 Ok(profile) => return Ok(profile),
                 Err(error) => last_error = Some(error),
             }
         }
         let error = last_error.expect("at least one VA candidate was checked");
         if !requested_va
-            && options.hardware == lecturejet_cli::HardwarePolicy::Prefer
-            && options.video_codec != lecturejet_cli::VideoCodec::Hevc
+            && hardware == lecturejet_cli::HardwarePolicy::Prefer
+            && video_codec != lecturejet_cli::VideoCodec::Hevc
         {
-            eprintln!("lecturejet: VA route unavailable ({error}); using software fallback");
-            return Ok(RenderProfile {
-                output: software_output_for(options.container, options.video_codec)?,
+            if warn_fallback {
+                eprintln!("lecturejet: VA route unavailable ({error}); using software fallback");
+            }
+            let candidate = RenderProfile {
+                output: software_output_for(container, video_codec)?,
                 audio,
                 vaapi_device: None,
+            };
+            return runtime.qualify_profile(candidate).map_err(|sw_err| {
+                CliError::workflow(format!("software fallback qualification failed: {sw_err}"))
             });
         }
-        return Err(format!("VAAPI qualification failed: {error}").into());
+        return Err(CliError::workflow(format!(
+            "VAAPI qualification failed: {error}"
+        )));
     }
     if requested_va {
-        return Err("VAAPI is not available for the selected container/codec".into());
+        return Err(CliError::workflow(
+            "VAAPI is not available for the selected container/codec",
+        ));
     }
-    Ok(RenderProfile {
-        output: software_output_for(options.container, options.video_codec)?,
+    let candidate = RenderProfile {
+        output: software_output_for(container, video_codec)?,
         audio,
         vaapi_device: None,
-    })
+    };
+    runtime
+        .qualify_profile(candidate)
+        .map_err(|error| CliError::workflow(format!("software qualification failed: {error}")))
+}
+
+fn select_render_profile(
+    options: &ResolvedRender,
+    audio: AudioMode,
+    analysis: &lecturejet_app::AnalysisOutput,
+) -> Result<RenderProfile, CliError> {
+    if analysis.discovery.video_stream_count() == 0 {
+        return Err(CliError::workflow("input has no video stream"));
+    }
+    let runtime = Runtime::initialize().map_err(|e| format!("media init failed: {e}"))?;
+    resolve_render_route(
+        options.container,
+        options.video_codec,
+        options.hardware,
+        options.vaapi_device.as_deref(),
+        audio,
+        &runtime,
+        true,
+    )
 }
 
 fn render_stage_label(profile: &RenderProfile) -> &'static str {

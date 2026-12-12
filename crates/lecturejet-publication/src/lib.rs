@@ -170,6 +170,15 @@ fn normalized_parent(path: &Path) -> Result<&Path, PublicationError> {
     }
 }
 
+pub fn probe_stage_dir(dir: &Path) -> Result<(), PublicationError> {
+    if !dir.is_dir() {
+        return Err(PublicationError::InvalidDestination);
+    }
+    let probe = dir.join(format!(".lecturejet-probe-{}", std::process::id()));
+    let _staged = PreparedDestination::prepare(&probe, PublishMode::NoReplace)?.stage()?;
+    Ok(())
+}
+
 pub fn preflight_destination(path: &Path, mode: PublishMode) -> Result<(), PublicationError> {
     let parent = normalized_parent(path)?;
     let _leaf = path

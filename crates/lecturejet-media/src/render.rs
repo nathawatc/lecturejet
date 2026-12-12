@@ -82,13 +82,19 @@ struct VideoFrame {
 }
 
 impl Runtime {
-    pub fn qualify_software(
-        &self,
-        discovery: &Discovery,
-        profile: RenderProfile,
-    ) -> Result<RenderProfile, MediaError> {
-        if discovery.video_stream_count() == 0 {
-            return Err(MediaError::NoVideoStream);
+    pub fn qualify_profile(&self, profile: RenderProfile) -> Result<RenderProfile, MediaError> {
+        for factory in [
+            "playbin",
+            "appsink",
+            "appsrc",
+            "fdsink",
+            "audioconvert",
+            "audioresample",
+            "videoconvert",
+        ] {
+            if gst::ElementFactory::find(factory).is_none() {
+                return Err(MediaError::MissingPlugin(factory.into()));
+            }
         }
         let required: &[&str] = match profile.output {
             SoftwareOutput::WebmVp8Opus => &["vp8enc", "opusenc", "webmmux"],
@@ -136,6 +142,17 @@ impl Runtime {
             return Err(MediaError::RequestedDenoiserUnavailable);
         }
         Ok(profile)
+    }
+
+    pub fn qualify_software(
+        &self,
+        discovery: &Discovery,
+        profile: RenderProfile,
+    ) -> Result<RenderProfile, MediaError> {
+        if discovery.video_stream_count() == 0 {
+            return Err(MediaError::NoVideoStream);
+        }
+        self.qualify_profile(profile)
     }
 
     pub fn render(
