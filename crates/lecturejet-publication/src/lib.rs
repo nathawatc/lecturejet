@@ -149,7 +149,9 @@ impl PreparedDestination {
             .and_then(|v| v.to_str())
             .ok_or(PublicationError::InvalidDestination)?
             .to_owned();
-        fs::create_dir_all(&parent)?;
+        if !parent.is_dir() {
+            return Err(PublicationError::InvalidDestination);
+        }
         if let Ok(metadata) = fs::symlink_metadata(path)
             && (metadata.file_type().is_symlink() || metadata.is_dir())
         {
@@ -367,7 +369,7 @@ mod tests {
             .unwrap()
             .stage()
             .unwrap()
-            .write_and_seal(|file| Ok(file))
+            .write_and_seal(Ok)
             .unwrap();
         let cancel = CancelToken::new();
         cancel.cancel();

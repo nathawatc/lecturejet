@@ -204,6 +204,10 @@ pub struct Runtime {
 }
 
 impl Runtime {
+    pub fn factory_available(&self, name: &str) -> bool {
+        gst::ElementFactory::find(name).is_some()
+    }
+
     pub fn initialize() -> Result<Self, MediaError> {
         gst::init().map_err(|e| MediaError::Initialization(e.to_string()))?;
         Ok(Self { _private: () })

@@ -1,45 +1,29 @@
-BIN := build/lecturejet
-C_SOURCES := native/lecturejet.c $(wildcard native/*/*.c)
-
-.PHONY: all build native-check test test-race vet bench integration clean architecture-test rust-check rust-test rust-vet
+.PHONY: all build architecture-test rust-check rust-test rust-vet fmt clean test
 
 all: build
 
 build:
+	cargo build --locked --release -p lecturejet
 	mkdir -p build
-	CGO_ENABLED=1 go build -o $(BIN) ./cmd/lecturejet
-
-native-check:
-	@for f in $(C_SOURCES); do \
-		gcc -Wall -Wextra -Werror -pedantic -std=gnu11 -fsyntax-only $$f $$(pkg-config --cflags libavformat libavcodec libavutil libswresample libavfilter) || exit 1; \
-	done
-
-test: rust-test
-	go test ./...
-
-rust-test: architecture-test
-	cargo test --locked -p lecturejet-core -p lecturejet-analysis -p lecturejet-publication -p lecturejet-cli -p lecturejet-ui
+	cp target/release/lecturejet build/lecturejet
 
 architecture-test:
 	python3 tests/architecture_test.py
 
 rust-check:
-	cargo check --locked -p lecturejet-core -p lecturejet-analysis -p lecturejet-publication -p lecturejet-cli -p lecturejet-ui
+	cargo check --locked --workspace --all-targets
+
+rust-test: architecture-test
+	cargo test --locked --workspace
 
 rust-vet:
-	cargo clippy --locked -p lecturejet-core -p lecturejet-analysis -p lecturejet-publication -p lecturejet-cli -p lecturejet-ui -- -D warnings
+	cargo clippy --locked --workspace --all-targets -- -D warnings
 
-test-race:
-	go test -race ./...
+fmt:
+	cargo fmt --all -- --check
 
-vet:
-	go vet ./...
-
-bench:
-	go test -run '^$$' -bench . -benchmem ./internal/analyze ./internal/timeline
-
-integration: build
-	./scripts/integration.sh ./$(BIN)
+test: rust-test
 
 clean:
+	cargo clean
 	rm -rf build

@@ -1,34 +1,292 @@
-#![doc = "CLI parsing and versioned report DTO ownership."]
+#![doc = "CLI parsing, configuration, validation, and versioned report DTO ownership."]
 
-use clap::Parser;
+use clap::{Args, Parser, Subcommand, ValueEnum};
 use clap_complete::Shell;
-use lecturejet_core::SourceTime;
 use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
 
-#[derive(Debug, Deserialize, Serialize)]
-pub struct Report {
-    pub elapsed_nanos: Option<u64>,
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, ValueEnum, Deserialize)]
+pub enum OutputFormat {
+    #[default]
+    Text,
+    Json,
+}
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, ValueEnum, Deserialize)]
+pub enum ProgressMode {
+    #[default]
+    Auto,
+    Plain,
+    Off,
+}
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, ValueEnum, Deserialize)]
+pub enum AudioChoice {
+    #[default]
+    Mono,
+    Stereo,
+}
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, ValueEnum, Deserialize)]
+pub enum Container {
+    #[default]
+    Mp4,
+    Mkv,
+    Webm,
+}
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, ValueEnum, Deserialize)]
+pub enum VideoCodec {
+    #[default]
+    Auto,
+    Hevc,
+    H264,
+    Vp9,
+}
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, ValueEnum, Deserialize)]
+pub enum HardwarePolicy {
+    #[default]
+    Prefer,
+    Require,
+    Off,
+}
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, ValueEnum)]
+pub enum ThreadCount {
+    #[default]
+    Auto,
 }
 
+#[derive(Clone, Debug, Args)]
+pub struct AnalysisOptions {
+    #[arg(long, default_value_t = -38.0, value_parser = parse_threshold)]
+    pub threshold: f32,
+    #[arg(long = "min-silence", default_value_t = 450, value_parser = parse_millis)]
+    pub min_silence: u64,
+    #[arg(long, default_value_t = 150, value_parser = parse_millis)]
+    pub margin: u64,
+    #[arg(long, default_value_t = false, num_args = 0..=1, default_missing_value = "true")]
+    pub rnnoise: bool,
+}
+#[derive(Clone, Debug, Args)]
+pub struct RenderOptions {
+    #[command(flatten)]
+    pub analysis: AnalysisOptions,
+    #[arg(long, value_enum, default_value_t)]
+    pub audio: AudioChoice,
+    #[arg(long, value_enum, default_value_t)]
+    pub container: Container,
+    #[arg(long = "video-codec", value_enum, default_value_t)]
+    pub video_codec: VideoCodec,
+    #[arg(long, value_parser = parse_hevc_tag, default_value = "hev1")]
+    pub hevc_tag: String,
+    #[arg(long, value_enum, default_value_t)]
+    pub hardware: HardwarePolicy,
+    #[arg(long)]
+    pub vaapi_device: Option<PathBuf>,
+    #[arg(long, default_value = "auto")]
+    pub threads: String,
+    #[arg(long)]
+    pub in_place: bool,
+    #[arg(long)]
+    pub force: bool,
+    #[arg(long, conflicts_with = "non_interactive")]
+    pub interactive: bool,
+    #[arg(long, conflicts_with = "interactive")]
+    pub non_interactive: bool,
+    #[arg(long, value_enum, default_value_t)]
+    pub format: OutputFormat,
+    #[arg(long, value_enum, default_value_t)]
+    pub progress: ProgressMode,
+    #[arg(long)]
+    pub config: Option<PathBuf>,
+    #[arg(short, long)]
+    pub verbose: bool,
+}
+#[derive(Clone, Debug, Args)]
+pub struct CommonOptions {
+    #[command(flatten)]
+    pub analysis: AnalysisOptions,
+    #[arg(long, value_enum, default_value_t)]
+    pub format: OutputFormat,
+    #[arg(long)]
+    pub config: Option<PathBuf>,
+    #[arg(short, long)]
+    pub verbose: bool,
+}
+#[derive(Clone, Debug, Subcommand)]
+pub enum Command {
+    Render {
+        input: PathBuf,
+        output: Option<PathBuf>,
+        #[command(flatten)]
+        options: RenderOptions,
+    },
+    Analyze {
+        input: PathBuf,
+        #[command(flatten)]
+        options: CommonOptions,
+    },
+    Probe {
+        input: PathBuf,
+        #[arg(long)]
+        check_render: bool,
+        #[command(flatten)]
+        options: CommonOptions,
+    },
+    Doctor {
+        #[arg(long)]
+        output_dir: Option<PathBuf>,
+        #[command(flatten)]
+        options: CommonOptions,
+    },
+    Completions {
+        shell: Shell,
+    },
+}
+#[derive(Clone, Debug, Parser)]
+#[command(
+    name = "lecturejet",
+    version,
+    about = "Conservatively remove silence from recorded lectures"
+)]
+pub struct Arguments {
+    #[command(subcommand)]
+    pub command: Option<Command>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct ConfigFile {
+    pub version: u8,
+    #[serde(default)]
+    pub analysis: ConfigAnalysis,
+    #[serde(default)]
+    pub render: ConfigRender,
+}
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct ConfigAnalysis {
+    pub threshold_dbfs: Option<f32>,
+    pub min_silence_ms: Option<u64>,
+    pub margin_ms: Option<u64>,
+    pub rnnoise: Option<bool>,
+}
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct ConfigRender {
+    pub audio: Option<AudioChoice>,
+    pub container: Option<Container>,
+    pub video_codec: Option<VideoCodec>,
+    pub hardware: Option<HardwarePolicy>,
+    pub threads: Option<String>,
+    pub hevc_tag: Option<String>,
+    pub vaapi_device: Option<PathBuf>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Report<T: Serialize> {
+    pub schema_version: u8,
+    pub command: &'static str,
+    pub status: &'static str,
+    pub result: T,
+    pub diagnostics: Vec<Diagnostic>,
+}
+#[derive(Clone, Debug, Serialize)]
+pub struct Diagnostic {
+    pub code: String,
+    pub phase: String,
+    pub message: String,
+    pub remediation: Option<String>,
+}
+#[derive(Clone, Debug, Serialize)]
+pub struct AnalysisReport {
+    pub observed_samples: u64,
+    pub kept_samples: u64,
+    pub removed_samples: u64,
+    pub cuts: usize,
+    pub all_silent: bool,
+}
+#[derive(Clone, Debug, Serialize)]
+pub struct ProbeReport {
+    pub duration_nanos: Option<u64>,
+    pub audio_streams: usize,
+    pub video_streams: usize,
+    pub seekable: bool,
+    pub selected_audio: usize,
+    pub missing_plugins: Vec<String>,
+}
+
+pub fn parse_config(input: &str) -> Result<ConfigFile, String> {
+    let config: ConfigFile = toml::from_str(input).map_err(|e| e.to_string())?;
+    if config.version != 1 {
+        return Err(format!(
+            "unsupported config version {}; expected 1",
+            config.version
+        ));
+    }
+    Ok(config)
+}
+pub fn encode_report<T: Serialize>(report: &Report<T>) -> Result<String, serde_json::Error> {
+    serde_json::to_string(report)
+}
 pub fn completion_shell() -> Shell {
     Shell::Bash
 }
-
-pub fn zero_time() -> SourceTime {
-    SourceTime::from_nanos(0).expect("zero is valid")
+pub fn validate_options(options: &RenderOptions) -> Result<(), String> {
+    if options.in_place && options.force {
+        return Err("--in-place and --force are mutually exclusive".into());
+    }
+    if options.analysis.rnnoise && options.audio == AudioChoice::Stereo {
+        return Err("--rnnoise requires mono audio".into());
+    }
+    if options.vaapi_device.is_some() && options.hardware == HardwarePolicy::Off {
+        return Err("--vaapi-device conflicts with --hardware off".into());
+    }
+    if options.threads != "auto" {
+        let n: u8 = options
+            .threads
+            .parse()
+            .map_err(|_| "--threads must be auto or an integer from 1 to 64")?;
+        if !(1..=64).contains(&n) {
+            return Err("--threads must be from 1 to 64".into());
+        }
+    }
+    Ok(())
+}
+fn parse_threshold(value: &str) -> Result<f32, String> {
+    let value: f32 = value
+        .parse()
+        .map_err(|_| "threshold must be a finite decimal".to_string())?;
+    if value.is_finite() && (-120.0..=0.0).contains(&value) {
+        Ok(value)
+    } else {
+        Err("threshold must be in [-120, 0]".into())
+    }
+}
+fn parse_millis(value: &str) -> Result<u64, String> {
+    let value: u64 = value
+        .parse()
+        .map_err(|_| "duration must be an integer in milliseconds".to_string())?;
+    if (10..=3_600_000).contains(&value) {
+        Ok(value)
+    } else {
+        Err("duration must be from 10 to 3600000 ms".into())
+    }
+}
+fn parse_hevc_tag(value: &str) -> Result<String, String> {
+    match value {
+        "hev1" | "hvc1" => Ok(value.to_owned()),
+        _ => Err("HEVC tag must be hev1 or hvc1".into()),
+    }
 }
 
-pub fn encode_report(report: &Report) -> Result<String, serde_json::Error> {
-    serde_json::to_string(report)
+pub fn zero_time() -> lecturejet_core::SourceTime {
+    lecturejet_core::SourceTime::from_nanos(0).expect("zero is valid")
 }
 
-pub fn parse_config(input: &str) -> Result<toml::Table, toml::de::Error> {
-    input.parse()
+impl Arguments {
+    pub fn parse() -> Self {
+        <Self as clap::Parser>::parse()
+    }
 }
 
-#[derive(Debug, Parser)]
-#[command(name = "lecturejet")]
-pub struct Arguments {
-    #[arg(short, long)]
-    pub verbose: bool,
+pub fn completions(shell: Shell) -> String {
+    use clap::CommandFactory;
+    let mut command = Arguments::command();
+    let mut output = Vec::new();
+    clap_complete::generate(shell, &mut command, "lecturejet", &mut output);
+    String::from_utf8(output).expect("completion output is UTF-8")
 }

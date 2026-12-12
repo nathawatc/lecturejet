@@ -8,12 +8,12 @@ use lecturejet_analysis::{AnalysisError, AnalysisResult, Detector, PcmSpan};
 use lecturejet_core::{
     CancelToken, CommitGate, EditPlan, SampleIndex48k, SampleSpan, SilencePolicy,
 };
-use lecturejet_media::{
-    AudioMode, CancelToken as MediaCancelToken, MediaError, PcmConsumer, RenderProfile, Runtime,
-};
+pub use lecturejet_media::{AudioMode, RenderProfile, Runtime, SoftwareOutput};
+use lecturejet_media::{CancelToken as MediaCancelToken, MediaError, PcmConsumer};
 use lecturejet_publication::{
-    OpenedInput, PreparedDestination, PublicationError, PublicationOutcome, PublishMode,
+    OpenedInput, PreparedDestination, PublicationError, PublicationOutcome,
 };
+pub use lecturejet_publication::{PublicationDisposition, PublishMode};
 
 pub fn owner_boundary_marker() -> usize {
     let _ = TypeId::of::<lecturejet_media::Discovery>();
@@ -256,9 +256,19 @@ impl PreparedRender {
         cancel: &MediaCancelToken,
         gate: &CommitGate,
     ) -> Result<PublicationOutcome, RenderError> {
+        self.render_and_publish_with_mode(destination, PublishMode::NoReplace, cancel, gate)
+    }
+
+    pub fn render_and_publish_with_mode(
+        self,
+        destination: &Path,
+        mode: PublishMode,
+        cancel: &MediaCancelToken,
+        gate: &CommitGate,
+    ) -> Result<PublicationOutcome, RenderError> {
         let runtime = Runtime::initialize()?;
-        let stage = PreparedDestination::prepare(destination, PublishMode::NoReplace)?.stage()?;
-        let sealed = stage.write_and_seal(|file| {
+        let stage = PreparedDestination::prepare(destination, mode)?.stage();
+        let sealed = stage?.write_and_seal(|file| {
             let finalized = runtime
                 .render(&self.discovery, &self.plan, self.profile, file, cancel)
                 .map_err(|error| PublicationError::Writer(error.to_string()))?;

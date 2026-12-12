@@ -1,165 +1,55 @@
-# Lecture Jet
+# LectureJet
 
-Linux CLI tool for removing silence from recorded lectures while preserving natural speech cadence.
+LectureJet is a Linux command-line tool that conservatively removes long silence from recorded lectures while preserving speech cadence. The production implementation is a Rust workspace with GStreamer as the sole media integration owner and a staged, durable publication workflow.
 
-## Key Features
+## Requirements
 
-- **Speech-First Trimming**: Prioritizes natural speech cadence over aggressive cutting.
-- **Hardware-Accelerated Encoding**: Fast H.264 and HEVC encoding via Linux VAAPI with GPU scaling.
-- **Vectorized Audio Analysis**: High-throughput audio window analysis accelerated with AVX2 and FMA3.
-- **Embedded Neural Denoising**: Built-in RNNoise (`arnndn`) suppression with embedded neural weights.
-- **Fast Gap Seeking**: Bypasses full linear video decoding by seeking over silent gaps.
-- **Interactive Wizard & Terminal Dashboard**: Real-time EMA ETA progress, cut counters, and GPU setup.
-- **Atomic Publication**: Commits via atomic rename, preventing damaged files on cancel or crash.
+- Rust 1.92 or newer
+- GStreamer 1.x with the tested base/good/bad plugin set
+- Software output plugins for the selected container (`vp8enc`/`opusenc`/`webmmux` or `openh264enc`/`faac`/`mp4mux`)
+- Optional `audiornnoise` for `--rnnoise`
+- VAAPI is reported and selected only when the corresponding qualified route is available; software rendering remains the safe default
 
-## Installation
-
-### System Requirements
-
-- **Operating System**: Linux (kernel 3.15+ for `memfd_create` and atomic file replacement)
-- **Hardware**: GPU with VAAPI encoding support (Intel, AMD)
-- **Go**: 1.26 or newer
-- **FFmpeg**: 6.0+ (`libavformat`, `libavcodec`, `libavutil`, `libswresample`, `libavfilter`) and `libva`
-
-### Distribution Packages
-
-#### Arch Linux
-
-```bash
-sudo pacman -S --needed go ffmpeg libva-mesa-driver make pkgconf
-```
-
-#### Ubuntu / Debian
-
-```bash
-sudo apt update
-sudo apt install -y golang-go ffmpeg libavcodec-dev libavformat-dev \
-    libavutil-dev libswresample-dev libavfilter-dev libva-dev \
-    libva-drm2 make pkg-config
-```
-
-Ensure your user account has permission to access the GPU render node:
-
-```bash
-ls -l /dev/dri/renderD128
-sudo usermod -aG render $USER
-# Log out and back in for group changes to take effect
-```
-
-### Build from Source
+## Build
 
 ```bash
 make build
+./build/lecturejet --help
 ```
 
-The compiled binary will be placed at `build/lecturejet`.
+The legacy Go/FFmpeg/C implementation has been removed. The workspace dependency contract is checked by `make architecture-test`.
 
-## Usage & Quickstart
-
-### Basic Usage
-
-Render an input video with default automatic output naming:
+## Usage
 
 ```bash
-./build/lecturejet lecture.mp4
+# Create lecture.out.mp4 without replacing an existing file
+lecturejet render lecture.mp4
+
+# Analyze selected audio without creating output
+lecturejet analyze lecture.mp4
+
+# Use RNNoise when the GStreamer plugin is installed
+lecturejet render lecture.mp4 lecture.mkv --container mkv --rnnoise
+
+# Inspect streams and native plugin availability
+lecturejet probe lecture.mp4
+lecturejet doctor
+
+# Machine-readable output and shell completion
+lecturejet analyze lecture.mp4 --format json
+lecturejet completions bash
 ```
 
-This generates `lecture.out.mp4` by default.
+The default detector uses 48 kHz, 10 ms windows, a `-38 dBFS` threshold, 450 ms minimum silence, and a 150 ms safety margin on both sides. Output is staged beside the destination, sealed and synced before publication. Existing destinations are never replaced unless `--force` is supplied; `--in-place` is the explicit source replacement mode.
 
-Specify an explicit output file:
+## Verification
 
 ```bash
-./build/lecturejet lecture.mp4 processed.mp4
+make architecture-test
+make rust-check
+make rust-test
+make rust-vet
+make fmt
 ```
 
-In-place atomic replacement with `--force` (overwrites input file directly):
-
-```bash
-./build/lecturejet lecture.mp4 --force
-```
-
-### Silence Analysis Only
-
-Scan an input video, compute window metrics, and report detected cuts without encoding:
-
-```bash
-./build/lecturejet analyze lecture.mp4
-```
-
-### Non-Interactive / Scripting Mode
-
-Bypass the interactive GPU and audio wizard by specifying `--non-interactive`:
-
-```bash
-./build/lecturejet lecture.mp4 --non-interactive --video-codec hevc
-```
-
-## CLI Reference
-
-### Render Options (`lecturejet <input.mp4> [output.mp4] [options]`)
-
-| Flag                 | Default | Description                                                     |
-| -------------------- | ------- | --------------------------------------------------------------- |
-| `--video-codec`      | `hevc`  | Video encoder codec: `hevc` or `h264`                           |
-| `--hevc-tag`         | `hev1`  | HEVC codec tag: `hev1` (universal) or `hvc1` (Apple compatible) |
-| `--vaapi-device`     | auto    | VAAPI render node path (e.g., `/dev/dri/renderD128`)            |
-| `--rnnoise`          | `false` | Enable RNNoise neural background noise suppression              |
-| `--rnnoise-strength` | `100`   | RNNoise suppression strength (`0` to `100`)                     |
-| `--mono`             | `true`  | Downmix audio to mono (default; required with `--rnnoise`)      |
-| `--stereo`           | `false` | Force stereo output channel retention                           |
-| `--threshold`        | `-38`   | Silence detection threshold in dBFS                             |
-| `--min-silence`      | `450`   | Minimum silence duration in milliseconds before cutting         |
-| `--margin`           | `150`   | Speech safety margin in milliseconds before and after cuts      |
-| `--threads`          | `auto`  | Video decoder thread count or auto                              |
-| `--force`            | `false` | Overwrite destination file or allow in-place input replacement  |
-| `--non-interactive`  | `false` | Skip interactive wizard and use flags/defaults                  |
-| `-v`, `--verbose`    | `false` | Enable verbose demuxer, seeker, and filter logging              |
-
-### Analysis Options (`lecturejet analyze <input.mp4> [options]`)
-
-| Flag                 | Default | Description                                       |
-| -------------------- | ------- | ------------------------------------------------- |
-| `--threshold`        | `-38`   | Silence detection threshold in dBFS               |
-| `--min-silence`      | `450`   | Minimum silence duration in milliseconds          |
-| `--margin`           | `150`   | Speech safety margin in milliseconds              |
-| `--rnnoise`          | `false` | Evaluate silence detection after applying RNNoise |
-| `--rnnoise-strength` | `100`   | RNNoise suppression strength (`0` to `100`)       |
-| `-v`, `--verbose`    | `false` | Enable detailed logging                           |
-
-## Verification & Testing
-
-Execute repository verification targets:
-
-```bash
-make native-check   # Validate C sources with -Wall -Wextra -Werror -pedantic -std=gnu11
-make test           # Run standard unit tests
-make test-race      # Run data race detection tests
-make vet            # Static analysis via go vet
-make bench          # Run SIMD analysis and timeline benchmarks
-make integration    # Run end-to-end synthetic media test suite
-```
-
-## Troubleshooting
-
-- **`no usable VAAPI encoder`**:
-  Ensure your GPU drivers are installed and verify that FFmpeg detects VAAPI encoders:
-
-  ```bash
-  ffmpeg -hide_banner -encoders | grep vaapi
-  ```
-
-- **`opening VAAPI device ... permission denied`**:
-  Add your user to the appropriate group:
-
-  ```bash
-  sudo usermod -aG render $USER
-  ```
-
-- **`encoder is unavailable for selected VAAPI device`**:
-  Your GPU hardware may not support the selected codec profile (e.g. HEVC 10-bit on older hardware).
-
-## Known Limitations
-
-- **Linux Platform**: Requires Linux kernel 3.15+ for `memfd_create` and atomic file rename guarantees.
-- **Hardware Acceleration**: Video encoding requires a VAAPI-compatible GPU device.
-- **Container Format**: Input and output containers must be MP4 with AAC audio encoding.
+The locked design and invariant register are in `docs/`. Runtime qualification claims remain dependent on the installed GStreamer/plugin/device tuple and are recorded there rather than inferred from a unit test alone.

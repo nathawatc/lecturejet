@@ -14,6 +14,7 @@ use crate::{
 pub enum SoftwareOutput {
     WebmVp8Opus,
     Mp4H264Aac,
+    MkvH264Aac,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -55,7 +56,7 @@ impl Runtime {
         }
         let required: &[&str] = match profile.output {
             SoftwareOutput::WebmVp8Opus => &["vp8enc", "opusenc", "webmmux"],
-            SoftwareOutput::Mp4H264Aac => {
+            SoftwareOutput::Mp4H264Aac | SoftwareOutput::MkvH264Aac => {
                 &["openh264enc", "h264parse", "faac", "aacparse", "mp4mux"]
             }
         };
@@ -312,12 +313,16 @@ fn build_output(
             None,
             make_element("webmmux")?,
         ),
-        SoftwareOutput::Mp4H264Aac => (
+        SoftwareOutput::Mp4H264Aac | SoftwareOutput::MkvH264Aac => (
             make_element("faac")?,
             Some(make_element("aacparse")?),
             make_element("openh264enc")?,
             Some(make_element("h264parse")?),
-            make_element("mp4mux")?,
+            make_element(if output == SoftwareOutput::Mp4H264Aac {
+                "mp4mux"
+            } else {
+                "matroskamux"
+            })?,
         ),
     };
     let sink = make_element("fdsink")?;
