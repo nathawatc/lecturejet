@@ -10,7 +10,7 @@ use lecturejet_core::{CancelToken, CommitDecision, CommitGate};
 #[cfg(unix)]
 use rustix::fs::{CWD, Mode, OFlags, openat};
 #[cfg(unix)]
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 
 static STAGE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
@@ -145,6 +145,8 @@ pub struct PreparedDestination {
     parent: PathBuf,
     leaf: String,
     mode: PublishMode,
+    #[cfg(unix)]
+    output_mode: u32,
     stage_dir: PathBuf,
     transferred: bool,
 }
@@ -192,9 +194,35 @@ pub fn preflight_destination(path: &Path, mode: PublishMode) -> Result<(), Publi
     Ok(())
 }
 
+#[cfg(unix)]
+fn process_umask() -> u32 {
+    fs::read_to_string("/proc/self/status")
+        .ok()
+        .and_then(|status| {
+            status.lines().find_map(|line| {
+                let raw = line.strip_prefix("Umask:")?.trim();
+                u32::from_str_radix(raw, 8).ok()
+            })
+        })
+        .unwrap_or(0o022)
+}
+
+#[cfg(unix)]
+fn target_file_mode(path: &Path, mode: PublishMode) -> u32 {
+    if mode == PublishMode::Replace
+        && let Ok(metadata) = fs::symlink_metadata(path)
+        && metadata.is_file()
+    {
+        return metadata.permissions().mode() & 0o777;
+    }
+    0o644 & !process_umask()
+}
+
 impl PreparedDestination {
     pub fn prepare(path: &Path, mode: PublishMode) -> Result<Self, PublicationError> {
         preflight_destination(path, mode)?;
+        #[cfg(unix)]
+        let output_mode = target_file_mode(path, mode);
         let parent = normalized_parent(path)?.to_owned();
         let leaf = path
             .file_name()
@@ -205,7 +233,10 @@ impl PreparedDestination {
         for _ in 0..64 {
             let id = STAGE_SEQUENCE.fetch_add(1, Ordering::Relaxed);
             let candidate = parent.join(format!(".lecturejet-stage-{}-{id}", std::process::id()));
-            match fs::create_dir(&candidate) {
+            let mut builder = fs::DirBuilder::new();
+            #[cfg(unix)]
+            builder.mode(0o700);
+            match builder.create(&candidate) {
                 Ok(()) => {
                     stage_dir = Some(candidate);
                     break;
@@ -224,6 +255,8 @@ impl PreparedDestination {
             parent,
             leaf,
             mode,
+            #[cfg(unix)]
+            output_mode,
             stage_dir,
             transferred: false,
         })
@@ -241,6 +274,8 @@ impl PreparedDestination {
             parent: self.parent.clone(),
             leaf: self.leaf.clone(),
             mode: self.mode,
+            #[cfg(unix)]
+            output_mode: self.output_mode,
             stage_dir: self.stage_dir.clone(),
             path,
             file: Some(file),
@@ -262,6 +297,8 @@ pub struct StagedOutput {
     parent: PathBuf,
     leaf: String,
     mode: PublishMode,
+    #[cfg(unix)]
+    output_mode: u32,
     stage_dir: PathBuf,
     path: PathBuf,
     file: Option<File>,
@@ -288,6 +325,8 @@ impl StagedOutput {
         ))?;
         let mut file = writer(file)?;
         file.flush()?;
+        #[cfg(unix)]
+        file.set_permissions(fs::Permissions::from_mode(self.output_mode))?;
         file.sync_all()?;
         drop(file);
         let dir = File::open(&self.stage_dir)?;
@@ -582,6 +621,48 @@ mod tests {
             preflight_destination(&fifo, PublishMode::Replace),
             Err(PublicationError::DestinationHasUnsupportedType)
         ));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn publish_applies_umask_and_preserves_replaced_file_mode() {
+        let root =
+            std::env::temp_dir().join(format!("lecturejet-pub-perms-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+
+        let fresh = root.join("fresh.mp4");
+        PreparedDestination::prepare(&fresh, PublishMode::NoReplace)
+            .unwrap()
+            .stage()
+            .unwrap()
+            .write_and_seal(|mut f| {
+                f.write_all(b"new")?;
+                Ok(f)
+            })
+            .unwrap()
+            .publish(&CommitGate::new(), &CancelToken::new())
+            .unwrap();
+        let fresh_mode = fs::metadata(&fresh).unwrap().permissions().mode() & 0o777;
+        assert_eq!(fresh_mode, 0o644 & !process_umask());
+
+        let existing = root.join("existing.mp4");
+        fs::write(&existing, b"old").unwrap();
+        fs::set_permissions(&existing, fs::Permissions::from_mode(0o640)).unwrap();
+        PreparedDestination::prepare(&existing, PublishMode::Replace)
+            .unwrap()
+            .stage()
+            .unwrap()
+            .write_and_seal(|mut f| {
+                f.write_all(b"replaced")?;
+                Ok(f)
+            })
+            .unwrap()
+            .publish(&CommitGate::new(), &CancelToken::new())
+            .unwrap();
+        let replaced_mode = fs::metadata(&existing).unwrap().permissions().mode() & 0o777;
+        assert_eq!(replaced_mode, 0o640);
         let _ = fs::remove_dir_all(root);
     }
 }
