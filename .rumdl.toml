@@ -1,6 +1,8 @@
 [global]
+editorconfig = true
 extend-enable = ["MD060", "MD063"]
-respect-gitignore = true
+flavor = "gfm"
 
 [MD013]
+code-blocks = false  # Exclude code blocks from line length check
 line-length = 100  # Line length
