@@ -42,32 +42,7 @@ impl Runtime {
         result
     }
 }
-fn build_audio_pipeline(
-    uri: &str,
-    selected_audio: usize,
-    mode: AudioMode,
-) -> Result<(gst::Pipeline, gst_app::AppSink), MediaError> {
-    let pipeline = gst::Pipeline::new();
-    let playbin = gst::ElementFactory::make("playbin")
-        .property("uri", uri)
-        .property("current-audio", selected_audio as i32)
-        .build()
-        .map_err(|e| MediaError::Pipeline(e.to_string()))?;
-    let flags = playbin.property_value("flags");
-    let flags_class = gst::glib::FlagsClass::with_type(flags.type_())
-        .ok_or_else(|| MediaError::Pipeline("playbin flags type is not a flags class".into()))?;
-    let audio_flag = flags_class
-        .value(0x0000_0002)
-        .ok_or_else(|| MediaError::Pipeline("playbin AUDIO flag is unavailable".into()))?
-        .to_value(&flags_class);
-    playbin.set_property("flags", &audio_flag);
-    let video_sink = gst::ElementFactory::make("fakesink")
-        .name("lecturejet-audio-video-sink")
-        .property("async", false)
-        .property("sync", false)
-        .property("enable-last-sample", false)
-        .build()
-        .map_err(|e| MediaError::Pipeline(e.to_string()))?;
+pub(crate) fn build_audio_filter_bin(mode: AudioMode) -> Result<gst::Bin, MediaError> {
     let filter = gst::Bin::new();
     let convert = gst::ElementFactory::make("audioconvert")
         .build()
@@ -83,15 +58,6 @@ fn build_audio_pipeline(
         .build();
     let capsfilter = gst::ElementFactory::make("capsfilter")
         .property("caps", &caps)
-        .build()
-        .map_err(|e| MediaError::Pipeline(e.to_string()))?;
-    let sink = gst::ElementFactory::make("appsink")
-        .name("lecturejet-audio-sink")
-        .property("emit-signals", false)
-        .property("sync", false)
-        .property("max-buffers", 8u32)
-        .property("drop", false)
-        .property("wait-on-eos", false)
         .build()
         .map_err(|e| MediaError::Pipeline(e.to_string()))?;
     let noise = if mode == AudioMode::DenoisedMono {
@@ -140,6 +106,45 @@ fn build_audio_pipeline(
     filter
         .add_pad(&ghost_sink)
         .and_then(|_| filter.add_pad(&ghost_src))
+        .map_err(|e| MediaError::Pipeline(e.to_string()))?;
+    Ok(filter)
+}
+
+fn build_audio_pipeline(
+    uri: &str,
+    selected_audio: usize,
+    mode: AudioMode,
+) -> Result<(gst::Pipeline, gst_app::AppSink), MediaError> {
+    let pipeline = gst::Pipeline::new();
+    let playbin = gst::ElementFactory::make("playbin")
+        .property("uri", uri)
+        .property("current-audio", selected_audio as i32)
+        .build()
+        .map_err(|e| MediaError::Pipeline(e.to_string()))?;
+    let flags = playbin.property_value("flags");
+    let flags_class = gst::glib::FlagsClass::with_type(flags.type_())
+        .ok_or_else(|| MediaError::Pipeline("playbin flags type is not a flags class".into()))?;
+    let audio_flag = flags_class
+        .value(0x0000_0002)
+        .ok_or_else(|| MediaError::Pipeline("playbin AUDIO flag is unavailable".into()))?
+        .to_value(&flags_class);
+    playbin.set_property("flags", &audio_flag);
+    let video_sink = gst::ElementFactory::make("fakesink")
+        .name("lecturejet-audio-video-sink")
+        .property("async", false)
+        .property("sync", false)
+        .property("enable-last-sample", false)
+        .build()
+        .map_err(|e| MediaError::Pipeline(e.to_string()))?;
+    let filter = build_audio_filter_bin(mode)?;
+    let sink = gst::ElementFactory::make("appsink")
+        .name("lecturejet-audio-sink")
+        .property("emit-signals", false)
+        .property("sync", false)
+        .property("max-buffers", 8u32)
+        .property("drop", false)
+        .property("wait-on-eos", false)
+        .build()
         .map_err(|e| MediaError::Pipeline(e.to_string()))?;
     playbin.set_property("audio-filter", &filter);
     playbin.set_property("audio-sink", &sink);

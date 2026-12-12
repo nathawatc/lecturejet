@@ -20,11 +20,32 @@ pub enum SoftwareOutput {
     WebmVp8Opus,
     Mp4H264Aac,
     MkvH264Aac,
-    /// Modern GStreamer VA H.264 encoder. Memory provenance is reported as unknown
+    /// Modern GStreamer VA H.264 encoder into MP4. Memory provenance is reported as unknown
     /// unless the selected encoder accepts the negotiated VA allocator.
     VaH264Aac,
-    /// Modern GStreamer VA HEVC encoder.
+    /// Modern GStreamer VA H.264 encoder into Matroska.
+    VaMkvH264Aac,
+    /// Modern GStreamer VA HEVC encoder into MP4.
     VaHevcAac,
+    /// Modern GStreamer VA HEVC encoder into Matroska.
+    VaMkvHevcAac,
+}
+
+impl SoftwareOutput {
+    pub(crate) const fn is_va(self) -> bool {
+        matches!(
+            self,
+            Self::VaH264Aac | Self::VaMkvH264Aac | Self::VaHevcAac | Self::VaMkvHevcAac
+        )
+    }
+
+    pub(crate) const fn mux_factory(self) -> &'static str {
+        match self {
+            Self::WebmVp8Opus => "webmmux",
+            Self::MkvH264Aac | Self::VaMkvH264Aac | Self::VaMkvHevcAac => "matroskamux",
+            Self::Mp4H264Aac | Self::VaH264Aac | Self::VaHevcAac => "mp4mux",
+        }
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -70,21 +91,18 @@ impl Runtime {
             SoftwareOutput::Mp4H264Aac | SoftwareOutput::MkvH264Aac => {
                 &["openh264enc", "h264parse", "faac", "aacparse"]
             }
-            SoftwareOutput::VaH264Aac => &["vah264enc", "h264parse", "faac", "aacparse"],
-            SoftwareOutput::VaHevcAac => &["vah265enc", "h265parse", "faac", "aacparse"],
+            SoftwareOutput::VaH264Aac | SoftwareOutput::VaMkvH264Aac => {
+                &["vah264enc", "h264parse", "faac", "aacparse"]
+            }
+            SoftwareOutput::VaHevcAac | SoftwareOutput::VaMkvHevcAac => {
+                &["vah265enc", "h265parse", "faac", "aacparse"]
+            }
         };
-        let mux = match profile.output {
-            SoftwareOutput::WebmVp8Opus => "webmmux",
-            SoftwareOutput::MkvH264Aac | SoftwareOutput::VaHevcAac => "matroskamux",
-            SoftwareOutput::Mp4H264Aac | SoftwareOutput::VaH264Aac => "mp4mux",
-        };
+        let mux = profile.output.mux_factory();
         if gst::ElementFactory::find(mux).is_none() {
             return Err(MediaError::MissingPlugin(mux.into()));
         }
-        if matches!(
-            profile.output,
-            SoftwareOutput::VaH264Aac | SoftwareOutput::VaHevcAac
-        ) {
+        if profile.output.is_va() {
             if let Some(device) = &profile.vaapi_device {
                 let valid = discover_vaapi_devices()
                     .iter()
@@ -160,13 +178,16 @@ impl Runtime {
         ));
 
         let mut audio_samples = 0u64;
+        let mut next_audio_sample = 0u64;
         let mut video_frames = 0u64;
+        let mut last_video_duration = first_video.buffer().and_then(|buffer| buffer.duration());
         push_audio_sample(
             &first_audio,
             &audio_src,
             plan,
             audio_mapper,
             audio_offset,
+            &mut next_audio_sample,
             &mut audio_samples,
         )?;
 
@@ -176,7 +197,7 @@ impl Runtime {
                 .ok_or_else(|| MediaError::Pipeline("video sample without buffer".into()))?
                 .copy(),
             pts: video_origin,
-            duration: first_video.buffer().and_then(|buffer| buffer.duration()),
+            duration: last_video_duration,
         };
         let mut input_audio_eos = false;
         let mut input_video_eos = false;
@@ -195,6 +216,7 @@ impl Runtime {
                         plan,
                         audio_mapper,
                         audio_offset,
+                        &mut next_audio_sample,
                         &mut audio_samples,
                     )?;
                     progressed = true;
@@ -212,6 +234,11 @@ impl Runtime {
                         MediaError::Pipeline("video sample without buffer".into())
                     })?;
                     let pts = buffer.pts().ok_or(MediaError::MissingTimestamp)?;
+                    if let Some(delta) = pts.nseconds().checked_sub(previous.pts.nseconds())
+                        && delta > 0
+                    {
+                        last_video_duration = Some(gst::ClockTime::from_nseconds(delta));
+                    }
                     emit_video_interval(
                         &mut previous,
                         pts,
@@ -231,6 +258,7 @@ impl Runtime {
                     input_video_eos = true;
                     emit_video_final(
                         &mut previous,
+                        last_video_duration,
                         &video_src,
                         plan,
                         audio_origin,
@@ -299,15 +327,10 @@ fn build_input(
         .field("channels", 1i32)
         .build();
     audio.set_caps(Some(&audio_caps));
+    let audio_filter = crate::audio::build_audio_filter_bin(mode)?;
+    playbin.set_property("audio-filter", &audio_filter);
     playbin.set_property("audio-sink", &audio);
     playbin.set_property("video-sink", &video);
-    if mode == AudioMode::DenoisedMono {
-        let filter = gst::ElementFactory::make("audiornnoise")
-            .property("voice-activity-threshold", 0.0f32)
-            .build()
-            .map_err(|e| MediaError::Pipeline(e.to_string()))?;
-        playbin.set_property("audio-filter", &filter);
-    }
     pipeline
         .add(&playbin)
         .map_err(|e| MediaError::Pipeline(e.to_string()))?;
@@ -343,10 +366,7 @@ fn build_output(
     video_queue.set_property("max-size-buffers", 4u32);
     let audio_convert = make_element("audioconvert")?;
     let video_convert = make_element("videoconvert")?;
-    let va_route = matches!(
-        output,
-        SoftwareOutput::VaH264Aac | SoftwareOutput::VaHevcAac
-    );
+    let va_route = output.is_va();
     let va_upload = if va_route && gst::ElementFactory::find("vapostproc").is_some() {
         let element = make_element("vapostproc")?;
         configure_va_device(&element, profile.vaapi_device.as_deref());
@@ -360,37 +380,28 @@ fn build_output(
             None,
             make_element("vp8enc")?,
             None,
-            make_element("webmmux")?,
+            make_element(output.mux_factory())?,
         ),
         SoftwareOutput::Mp4H264Aac | SoftwareOutput::MkvH264Aac => (
             make_element("faac")?,
             Some(make_element("aacparse")?),
             make_element("openh264enc")?,
             Some(make_element("h264parse")?),
-            make_element(if output == SoftwareOutput::Mp4H264Aac {
-                "mp4mux"
-            } else {
-                "matroskamux"
-            })?,
+            make_element(output.mux_factory())?,
         ),
-        SoftwareOutput::VaH264Aac | SoftwareOutput::VaHevcAac => (
+        SoftwareOutput::VaH264Aac | SoftwareOutput::VaMkvH264Aac => (
             make_element("faac")?,
             Some(make_element("aacparse")?),
-            make_element(if output == SoftwareOutput::VaH264Aac {
-                "vah264enc"
-            } else {
-                "vah265enc"
-            })?,
-            Some(make_element(if output == SoftwareOutput::VaH264Aac {
-                "h264parse"
-            } else {
-                "h265parse"
-            })?),
-            make_element(if output == SoftwareOutput::VaH264Aac {
-                "mp4mux"
-            } else {
-                "matroskamux"
-            })?,
+            make_element("vah264enc")?,
+            Some(make_element("h264parse")?),
+            make_element(output.mux_factory())?,
+        ),
+        SoftwareOutput::VaHevcAac | SoftwareOutput::VaMkvHevcAac => (
+            make_element("faac")?,
+            Some(make_element("aacparse")?),
+            make_element("vah265enc")?,
+            Some(make_element("h265parse")?),
+            make_element(output.mux_factory())?,
         ),
     };
     if va_route {
@@ -472,14 +483,24 @@ fn push_audio_sample(
     plan: &EditPlan,
     mapper: TimestampMapper,
     audio_offset: i128,
+    next_sample: &mut u64,
     count: &mut u64,
 ) -> Result<(), MediaError> {
     let buffer = sample
         .buffer()
         .ok_or_else(|| MediaError::Pipeline("audio buffer".into()))?;
-    let start = mapper
-        .sample_index(buffer.pts().ok_or(MediaError::MissingTimestamp)?.nseconds() as i128)
-        .ok_or(MediaError::TimestampDiscontinuity)?;
+    let start = match buffer.pts() {
+        Some(pts) => {
+            let mapped = mapper
+                .sample_index(pts.nseconds() as i128)
+                .ok_or(MediaError::TimestampDiscontinuity)?;
+            if mapped < *next_sample {
+                return Err(MediaError::TimestampDiscontinuity);
+            }
+            mapped
+        }
+        None => *next_sample,
+    };
     let map = buffer
         .map_readable()
         .map_err(|_| MediaError::Pipeline("audio map".into()))?;
@@ -488,6 +509,9 @@ fn push_audio_sample(
         return Err(MediaError::UnsupportedAudio("unaligned F32 buffer".into()));
     }
     let samples = bytes.len() / 4;
+    *next_sample = start
+        .checked_add(samples as u64)
+        .ok_or(MediaError::ArithmeticOverflow)?;
     for interval in plan.intervals() {
         let begin = interval.source().start().as_u64().max(start);
         let end = interval.source().end().as_u64().min(start + samples as u64);
@@ -606,13 +630,17 @@ fn emit_video_interval(
 
 fn emit_video_final(
     frame: &mut VideoFrame,
+    fallback_duration: Option<gst::ClockTime>,
     source: &gst_app::AppSrc,
     plan: &EditPlan,
     audio_origin: gst::ClockTime,
     common_origin: gst::ClockTime,
     count: &mut u64,
 ) -> Result<(), MediaError> {
-    let duration = frame.duration.ok_or(MediaError::MissingTimestamp)?;
+    let duration = frame
+        .duration
+        .or(fallback_duration)
+        .ok_or(MediaError::MissingTimestamp)?;
     let end = frame
         .pts
         .nseconds()
@@ -768,6 +796,93 @@ fn configure_va_device(element: &gst::Element, device: Option<&std::path::Path>)
 mod tests {
     use super::*;
     use lecturejet_core::{SampleIndex48k, SampleSpan};
+
+    #[test]
+    fn mux_factory_matches_container_for_va_and_software_outputs() {
+        assert_eq!(SoftwareOutput::WebmVp8Opus.mux_factory(), "webmmux");
+        assert_eq!(SoftwareOutput::Mp4H264Aac.mux_factory(), "mp4mux");
+        assert_eq!(SoftwareOutput::MkvH264Aac.mux_factory(), "matroskamux");
+        assert_eq!(SoftwareOutput::VaH264Aac.mux_factory(), "mp4mux");
+        assert_eq!(SoftwareOutput::VaMkvH264Aac.mux_factory(), "matroskamux");
+        assert_eq!(SoftwareOutput::VaHevcAac.mux_factory(), "mp4mux");
+        assert_eq!(SoftwareOutput::VaMkvHevcAac.mux_factory(), "matroskamux");
+    }
+
+    #[test]
+    fn rnnoise_render_handles_stereo_44k_and_missing_intermediate_pts() {
+        if std::env::var_os("LECTUREJET_RENDER").is_none() {
+            eprintln!("skipping RNNoise render qualification; set LECTUREJET_RENDER=1");
+            return;
+        }
+        let runtime = Runtime::initialize().unwrap();
+        if !runtime.factory_available("audiornnoise") {
+            eprintln!("skipping RNNoise render qualification; audiornnoise unavailable");
+            return;
+        }
+        let root = std::env::temp_dir().join(format!("lecturejet-rnnoise-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let input = root.join("stereo44k.webm");
+        let output = root.join("denoised.webm");
+        let status = std::process::Command::new("gst-launch-1.0")
+            .args(["-q", "-e", "webmmux", "name=mux", "!", "filesink"])
+            .arg(format!("location={}", input.display()))
+            .args([
+                "videotestsrc",
+                "num-buffers=24",
+                "!",
+                "video/x-raw,framerate=24/1,width=160,height=120",
+                "!",
+                "videoconvert",
+                "!",
+                "vp8enc",
+                "deadline=1",
+                "!",
+                "queue",
+                "!",
+                "mux.",
+            ])
+            .args([
+                "audiotestsrc",
+                "num-buffers=44",
+                "!",
+                "audio/x-raw,rate=44100,channels=2",
+                "!",
+                "audioconvert",
+                "!",
+                "audioresample",
+                "!",
+                "opusenc",
+                "!",
+                "queue",
+                "!",
+                "mux.",
+            ])
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let discovery = runtime.discover(&input).unwrap();
+        let plan = EditPlan::from_detected_cuts(SampleIndex48k::new(48_000), &[]).unwrap();
+        let file = File::create(&output).unwrap();
+        let finalized = runtime
+            .render(
+                &discovery,
+                &plan,
+                RenderProfile {
+                    output: SoftwareOutput::WebmVp8Opus,
+                    audio: AudioMode::DenoisedMono,
+                    vaapi_device: None,
+                },
+                file,
+                &CancelToken::new(),
+            )
+            .unwrap_or_else(|error| panic!("RNNoise render failed: {error:?}"));
+        assert!(finalized.audio_samples > 0);
+        assert!(finalized.video_frames > 0);
+        let _file = finalized.into_file();
+        assert!(std::fs::metadata(&output).unwrap().len() > 0);
+        let _ = std::fs::remove_dir_all(root);
+    }
 
     #[test]
     fn signed_track_offsets_preserve_early_video_and_late_audio() {
