@@ -548,17 +548,33 @@ fn push_audio_sample(
         return Err(MediaError::UnsupportedAudio("unaligned F32 buffer".into()));
     }
     let samples = bytes.len() / 4;
-    *next_sample = start
+    if samples == 0 {
+        return Ok(());
+    }
+    let buffer_end = start
         .checked_add(samples as u64)
         .ok_or(MediaError::ArithmeticOverflow)?;
-    for interval in plan.intervals() {
+    *next_sample = buffer_end;
+    let intervals = plan.intervals();
+    let first = intervals.partition_point(|interval| interval.source().end().as_u64() <= start);
+    for interval in &intervals[first..] {
+        if interval.source().start().as_u64() >= buffer_end {
+            break;
+        }
         let begin = interval.source().start().as_u64().max(start);
-        let end = interval.source().end().as_u64().min(start + samples as u64);
+        let end = interval.source().end().as_u64().min(buffer_end);
         if begin >= end {
             continue;
         }
         let from = ((begin - start) as usize) * 4;
         let to = ((end - start) as usize) * 4;
+        let output_sample = SampleIndex48k::new(
+            interval
+                .output_start()
+                .as_u64()
+                .checked_add(begin - interval.source().start().as_u64())
+                .ok_or(MediaError::ArithmeticOverflow)?,
+        );
         let mut out = gst::Buffer::with_size(to - from)
             .map_err(|_| MediaError::Pipeline("audio buffer".into()))?;
         {
@@ -566,10 +582,7 @@ fn push_audio_sample(
                 .get_mut()
                 .ok_or_else(|| MediaError::Pipeline("audio writable".into()))?;
             let timestamp = audio_offset
-                .checked_add(i128::from(output_nanos(
-                    plan.source_to_output(SampleIndex48k::new(begin))
-                        .ok_or(MediaError::ArithmeticOverflow)?,
-                )))
+                .checked_add(i128::from(output_nanos(output_sample)))
                 .ok_or(MediaError::ArithmeticOverflow)?;
             writable.set_pts(gst::ClockTime::from_nseconds(
                 u64::try_from(timestamp).map_err(|_| MediaError::ArithmeticOverflow)?,

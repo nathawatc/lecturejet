@@ -296,18 +296,19 @@ impl EditPlan {
         if source > self.source_end {
             return None;
         }
-        for interval in &self.intervals {
-            if source < interval.source.start() {
-                return Some(interval.output_start);
-            }
-            if source <= interval.source.end() {
-                return Some(SampleIndex48k(
-                    interval.output_start.0
-                        + (source.0 - interval.source.start().0).min(interval.source.len()),
-                ));
-            }
+        let idx = self
+            .intervals
+            .partition_point(|interval| interval.source.end() < source);
+        let Some(interval) = self.intervals.get(idx) else {
+            return Some(SampleIndex48k(self.kept_samples));
+        };
+        if source < interval.source.start() {
+            Some(interval.output_start)
+        } else {
+            Some(SampleIndex48k(
+                interval.output_start.0 + (source.0 - interval.source.start().0),
+            ))
         }
-        Some(SampleIndex48k(self.kept_samples))
     }
 }
 
@@ -386,21 +387,63 @@ mod tests {
     #[test]
     fn plan_complements_and_maps_cuts() {
         let end = SampleIndex48k::new(100);
-        let cut = SampleSpan::new(SampleIndex48k::new(20), SampleIndex48k::new(40)).unwrap();
-        let plan = EditPlan::from_detected_cuts(end, &[cut]).unwrap();
-        assert_eq!(plan.kept_samples(), 80);
+        let cuts = [
+            SampleSpan::new(SampleIndex48k::new(0), SampleIndex48k::new(10)).unwrap(),
+            SampleSpan::new(SampleIndex48k::new(20), SampleIndex48k::new(40)).unwrap(),
+            SampleSpan::new(SampleIndex48k::new(90), SampleIndex48k::new(100)).unwrap(),
+        ];
+        let plan = EditPlan::from_detected_cuts(end, &cuts).unwrap();
+        assert_eq!(plan.kept_samples(), 60);
+        // Leading cut collapses to 0.
         assert_eq!(
-            plan.source_to_output(SampleIndex48k::new(30))
-                .unwrap()
-                .as_u64(),
-            20
+            plan.source_to_output(SampleIndex48k::new(0)),
+            Some(SampleIndex48k::new(0))
         );
         assert_eq!(
-            plan.source_to_output(SampleIndex48k::new(40))
-                .unwrap()
-                .as_u64(),
-            20
+            plan.source_to_output(SampleIndex48k::new(5)),
+            Some(SampleIndex48k::new(0))
         );
+        assert_eq!(
+            plan.source_to_output(SampleIndex48k::new(10)),
+            Some(SampleIndex48k::new(0))
+        );
+        // First kept interval [10, 20) -> [0, 10).
+        assert_eq!(
+            plan.source_to_output(SampleIndex48k::new(15)),
+            Some(SampleIndex48k::new(5))
+        );
+        // Middle cut [20, 40) collapses to 10.
+        assert_eq!(
+            plan.source_to_output(SampleIndex48k::new(20)),
+            Some(SampleIndex48k::new(10))
+        );
+        assert_eq!(
+            plan.source_to_output(SampleIndex48k::new(30)),
+            Some(SampleIndex48k::new(10))
+        );
+        assert_eq!(
+            plan.source_to_output(SampleIndex48k::new(40)),
+            Some(SampleIndex48k::new(10))
+        );
+        // Second kept interval [40, 90) -> [10, 60).
+        assert_eq!(
+            plan.source_to_output(SampleIndex48k::new(65)),
+            Some(SampleIndex48k::new(35))
+        );
+        // Trailing cut [90, 100) collapses to kept_samples (60).
+        assert_eq!(
+            plan.source_to_output(SampleIndex48k::new(90)),
+            Some(SampleIndex48k::new(60))
+        );
+        assert_eq!(
+            plan.source_to_output(SampleIndex48k::new(95)),
+            Some(SampleIndex48k::new(60))
+        );
+        assert_eq!(
+            plan.source_to_output(SampleIndex48k::new(100)),
+            Some(SampleIndex48k::new(60))
+        );
+        assert_eq!(plan.source_to_output(SampleIndex48k::new(101)), None);
     }
     #[test]
     fn plan_rejects_extent_beyond_checked_duration_bound() {
