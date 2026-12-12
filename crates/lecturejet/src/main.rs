@@ -1034,4 +1034,23 @@ mod tests {
             .is_err()
         );
     }
+
+    #[test]
+    fn automatic_output_handles_extensions_and_parent_dirs() {
+        assert_eq!(
+            automatic_output(Path::new("/tmp/talk.mp4"), lecturejet_cli::Container::Mp4),
+            PathBuf::from("/tmp/talk.out.mp4")
+        );
+        assert_eq!(
+            automatic_output(
+                Path::new("week.01.lecture.mkv"),
+                lecturejet_cli::Container::Webm
+            ),
+            PathBuf::from("week.01.lecture.out.webm")
+        );
+        assert_eq!(
+            automatic_output(Path::new("lecture"), lecturejet_cli::Container::Mkv),
+            PathBuf::from("lecture.out.mkv")
+        );
+    }
 }
