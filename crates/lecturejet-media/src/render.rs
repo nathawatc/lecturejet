@@ -606,14 +606,14 @@ fn push_audio_sample(
                 .get_mut()
                 .ok_or_else(|| MediaError::Pipeline("audio writable".into()))?;
             let timestamp = audio_offset
-                .checked_add(i128::from(output_nanos(output_sample)))
+                .checked_add(i128::from(output_nanos(output_sample)?))
                 .ok_or(MediaError::ArithmeticOverflow)?;
             writable.set_pts(gst::ClockTime::from_nseconds(
                 u64::try_from(timestamp).map_err(|_| MediaError::ArithmeticOverflow)?,
             ));
             writable.set_duration(gst::ClockTime::from_nseconds(output_nanos(
                 SampleIndex48k::new(end - begin),
-            )));
+            )?));
             let mut dst = writable
                 .map_writable()
                 .map_err(|_| MediaError::Pipeline("audio output map".into()))?;
@@ -629,6 +629,62 @@ fn push_audio_sample(
     Ok(())
 }
 
+fn map_video_interval_timing(
+    start: u64,
+    end: u64,
+    plan: &EditPlan,
+    audio_origin: gst::ClockTime,
+    common_origin: gst::ClockTime,
+) -> Result<Option<(u64, u64)>, MediaError> {
+    if end <= start {
+        return Err(MediaError::TimestampDiscontinuity);
+    }
+    let audio_origin_ns = audio_origin.nseconds();
+    // Video may legitimately begin before the first audio sample. It is outside the
+    // audio edit coordinate space, so any portion before `audio_origin` is preserved verbatim.
+    if end <= audio_origin_ns {
+        let pts = signed_nanos(start, common_origin)?;
+        let duration = end
+            .checked_sub(start)
+            .ok_or(MediaError::ArithmeticOverflow)?;
+        let pts = u64::try_from(pts).map_err(|_| MediaError::TimestampDiscontinuity)?;
+        return Ok(Some((pts, duration)));
+    }
+    let pre_audio_nanos = audio_origin_ns.saturating_sub(start);
+    let audio_start = signed_nanos(start, audio_origin)?;
+    let audio_end = signed_nanos(end, audio_origin)?;
+    let begin = sample_floor(audio_start)?;
+    let finish = sample_ceil(audio_end)?;
+    let (removed, post_audio_nanos) = if finish > begin {
+        let mapped_start = map_video_sample(plan, begin)?;
+        let mapped_end = map_video_sample(plan, finish)?;
+        let removed = i128::from(output_nanos(SampleIndex48k::new(begin))?)
+            .checked_sub(i128::from(output_nanos(mapped_start)?))
+            .ok_or(MediaError::ArithmeticOverflow)?;
+        let post = output_nanos(mapped_end)?
+            .checked_sub(output_nanos(mapped_start)?)
+            .ok_or(MediaError::ArithmeticOverflow)?;
+        (removed, post)
+    } else {
+        (0, 0)
+    };
+    let duration = pre_audio_nanos
+        .checked_add(post_audio_nanos)
+        .ok_or(MediaError::ArithmeticOverflow)?;
+    if duration == 0 {
+        return Ok(None);
+    }
+    let shifted = signed_nanos(start, common_origin)?;
+    let pts = shifted
+        .checked_sub(removed)
+        .ok_or(MediaError::ArithmeticOverflow)?;
+    if pts < 0 {
+        return Err(MediaError::TimestampDiscontinuity);
+    }
+    let pts = u64::try_from(pts).map_err(|_| MediaError::ArithmeticOverflow)?;
+    Ok(Some((pts, duration)))
+}
+
 fn emit_video_interval(
     frame: &mut VideoFrame,
     next_pts: gst::ClockTime,
@@ -638,64 +694,21 @@ fn emit_video_interval(
     common_origin: gst::ClockTime,
     count: &mut u64,
 ) -> Result<(), MediaError> {
-    let start = frame.pts.nseconds();
-    let end = next_pts.nseconds();
-    if end <= start {
-        return Err(MediaError::TimestampDiscontinuity);
-    }
-    // Video may legitimately begin before the first audio sample. It is outside the
-    // audio edit coordinate space, but must remain in the output rather than being
-    // collapsed to an empty interval by signed-to-unsigned sample conversion.
-    if end <= audio_origin.nseconds() {
-        let mut out = frame.buffer.copy();
-        let pts = signed_nanos(start, common_origin)?;
-        let duration = end
-            .checked_sub(start)
-            .ok_or(MediaError::ArithmeticOverflow)?;
-        let writable = out
-            .get_mut()
-            .ok_or_else(|| MediaError::Pipeline("video writable".into()))?;
-        writable.set_pts(gst::ClockTime::from_nseconds(
-            u64::try_from(pts.max(0)).map_err(|_| MediaError::ArithmeticOverflow)?,
-        ));
-        writable.set_duration(gst::ClockTime::from_nseconds(duration));
-        source
-            .push_buffer(out)
-            .map_err(|e| MediaError::Pipeline(format!("video push: {e:?}")))?;
-        *count = count.checked_add(1).ok_or(MediaError::ArithmeticOverflow)?;
+    let Some((pts, duration)) = map_video_interval_timing(
+        frame.pts.nseconds(),
+        next_pts.nseconds(),
+        plan,
+        audio_origin,
+        common_origin,
+    )?
+    else {
         return Ok(());
-    }
-    let audio_start = signed_nanos(start, audio_origin)?;
-    let audio_end = signed_nanos(end, audio_origin)?;
-    let begin = sample_floor(audio_start)?;
-    let finish = sample_ceil(audio_end)?;
-    if finish <= begin {
-        return Ok(());
-    }
-    let mapped_start = map_video_sample(plan, begin)?;
-    let mapped_end = map_video_sample(plan, finish)?;
-    if mapped_end <= mapped_start {
-        return Ok(());
-    }
+    };
     let mut out = frame.buffer.copy();
-    let shifted = signed_nanos(start, common_origin)?;
-    let removed =
-        output_nanos(SampleIndex48k::new(begin)) as i128 - output_nanos(mapped_start) as i128;
-    let pts = shifted
-        .checked_sub(removed)
-        .ok_or(MediaError::ArithmeticOverflow)?;
-    let duration = output_nanos(mapped_end)
-        .checked_sub(output_nanos(mapped_start))
-        .ok_or(MediaError::ArithmeticOverflow)?;
-    if pts < 0 {
-        return Err(MediaError::TimestampDiscontinuity);
-    }
     let writable = out
         .get_mut()
         .ok_or_else(|| MediaError::Pipeline("video writable".into()))?;
-    writable.set_pts(gst::ClockTime::from_nseconds(
-        u64::try_from(pts).map_err(|_| MediaError::ArithmeticOverflow)?,
-    ));
+    writable.set_pts(gst::ClockTime::from_nseconds(pts));
     writable.set_duration(gst::ClockTime::from_nseconds(duration));
     source
         .push_buffer(out)
@@ -748,9 +761,9 @@ fn map_video_sample(plan: &EditPlan, sample: u64) -> Result<SampleIndex48k, Medi
         .ok_or(MediaError::ArithmeticOverflow)
 }
 
-fn output_nanos(samples: SampleIndex48k) -> u64 {
+fn output_nanos(samples: SampleIndex48k) -> Result<u64, MediaError> {
     let nanos = (samples.as_u64() as u128 * 1_000_000_000u128) / SAMPLE_RATE as u128;
-    u64::try_from(nanos).expect("checked domain extent keeps output timestamps in u64")
+    u64::try_from(nanos).map_err(|_| MediaError::ArithmeticOverflow)
 }
 
 fn signed_delta(value: gst::ClockTime, origin: gst::ClockTime) -> Result<i128, MediaError> {
@@ -1038,6 +1051,48 @@ mod tests {
         assert_eq!(signed_nanos(500_000_000, audio).unwrap(), -1_500_000_000);
         assert_eq!(sample_floor(-1), Ok(0));
         assert_eq!(sample_ceil(1_000_000_000).unwrap(), 48_000);
+    }
+
+    #[test]
+    fn video_frame_straddling_audio_origin_keeps_pre_audio_duration() {
+        let audio_origin = gst::ClockTime::from_nseconds(100_000_000);
+        let common_origin = gst::ClockTime::ZERO;
+        // No cuts: [80ms, 120ms) spans 20ms before audio_origin + 20ms after.
+        let plan_no_cut = EditPlan::from_detected_cuts(SampleIndex48k::new(48_000), &[]).unwrap();
+        assert_eq!(
+            map_video_interval_timing(
+                80_000_000,
+                120_000_000,
+                &plan_no_cut,
+                audio_origin,
+                common_origin
+            ),
+            Ok(Some((80_000_000, 40_000_000)))
+        );
+        // Leading audio cut [0ms, 50ms): pre-audio 20ms must still be emitted, not dropped.
+        let cut = SampleSpan::new(SampleIndex48k::new(0), SampleIndex48k::new(2_400)).unwrap();
+        let plan_cut = EditPlan::from_detected_cuts(SampleIndex48k::new(48_000), &[cut]).unwrap();
+        assert_eq!(
+            map_video_interval_timing(
+                80_000_000,
+                120_000_000,
+                &plan_cut,
+                audio_origin,
+                common_origin
+            ),
+            Ok(Some((80_000_000, 20_000_000)))
+        );
+        // Following frame [120ms, 160ms) lands seamlessly at 100ms for the kept [50ms, 60ms) tail.
+        assert_eq!(
+            map_video_interval_timing(
+                120_000_000,
+                160_000_000,
+                &plan_cut,
+                audio_origin,
+                common_origin
+            ),
+            Ok(Some((100_000_000, 10_000_000)))
+        );
     }
 
     #[test]
