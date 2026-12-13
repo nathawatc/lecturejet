@@ -146,6 +146,7 @@ fn build_audio_pipeline(
         .property("emit-signals", false)
         .property("sync", false)
         .property("max-buffers", 8u32)
+        .property("max-bytes", MAX_AUDIO_APPSINK_BYTES)
         .property("drop", false)
         .property("wait-on-eos", false)
         .build()
@@ -164,6 +165,7 @@ fn build_audio_pipeline(
 /// Maximum PTS quantization jitter (2 ms at 48 kHz) tolerated on contiguous
 /// (non-DISCONT) audio buffers from millisecond-quantized containers like Matroska.
 const CONTIGUOUS_PTS_JITTER_SAMPLES: u64 = 96;
+const MAX_AUDIO_APPSINK_BYTES: u64 = 4 * 1024 * 1024;
 
 pub(crate) fn align_audio_sample_start(
     mapped: Option<u64>,

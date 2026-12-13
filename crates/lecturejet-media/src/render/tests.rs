@@ -153,6 +153,19 @@ fn signed_track_offsets_preserve_early_video_and_late_audio() {
 }
 
 #[test]
+fn no_cut_vfr_intervals_keep_exact_decoded_duration() {
+    let plan = EditPlan::from_detected_cuts(SampleIndex48k::new(48_000), &[]).unwrap();
+    let result = map_video_interval_timing(
+        1,
+        1_000_001,
+        &plan,
+        gst::ClockTime::ZERO,
+        gst::ClockTime::ZERO,
+    );
+    assert_eq!(result, Ok(Some((1, 1_000_000))));
+}
+
+#[test]
 fn video_frame_straddling_audio_origin_keeps_pre_audio_duration() {
     let audio_origin = gst::ClockTime::from_nseconds(100_000_000);
     let common_origin = gst::ClockTime::ZERO;

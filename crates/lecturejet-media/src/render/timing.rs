@@ -121,6 +121,20 @@ pub(crate) fn map_video_interval_timing(
         return Ok(Some((pts, duration)));
     }
     let pre_audio_nanos = audio_origin_ns.saturating_sub(start);
+    // With no cuts, the shared clock must preserve decoded display intervals
+    // exactly. Quantizing both endpoints to 48 kHz is only needed when the
+    // audio edit plan changes the timeline.
+    if plan.intervals().len() == 1
+        && plan.intervals()[0].source().start().as_u64() == 0
+        && plan.intervals()[0].source().end() == plan.source_end()
+    {
+        let pts = u64::try_from(signed_nanos(start, common_origin)?)
+            .map_err(|_| MediaError::TimestampDiscontinuity)?;
+        let duration = end
+            .checked_sub(start)
+            .ok_or(MediaError::ArithmeticOverflow)?;
+        return Ok(Some((pts, duration)));
+    }
     let audio_start = signed_nanos(start, audio_origin)?;
     let audio_end = signed_nanos(end, audio_origin)?;
     let begin = sample_floor(audio_start)?;

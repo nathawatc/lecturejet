@@ -123,6 +123,7 @@ impl PcmConsumer for DetectorConsumer<'_> {
             .consume(PcmSpan {
                 start: chunk.start(),
                 samples: chunk.samples(),
+                discontinuous: chunk.is_discontinuous(),
             })
             .map_err(|error| match error {
                 AnalysisError::NonFiniteSample => MediaError::NonFiniteSample,

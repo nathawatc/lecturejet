@@ -6,6 +6,7 @@ pub const WINDOW_SAMPLES: u64 = 480;
 pub struct PcmSpan<'a> {
     pub start: SampleIndex48k,
     pub samples: &'a [f32],
+    pub discontinuous: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -90,9 +91,11 @@ impl Detector {
             if start < next {
                 return Err(AnalysisError::DiscontinuousInput);
             }
-            if start > next {
+            if start > next || pcm.discontinuous {
+                // A DISCONT buffer is a hard analysis boundary even when its
+                // timestamp happens to land exactly at the next sample.
                 self.finish_window()?;
-                self.finish_quiet(next)?;
+                self.finish_quiet(start.max(next))?;
                 self.next_sample = Some(start);
                 self.reset_window(start);
             }

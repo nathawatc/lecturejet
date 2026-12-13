@@ -14,6 +14,7 @@ fn main() {
             .consume(PcmSpan {
                 start: SampleIndex48k::new((offset * 8_192) as u64),
                 samples: chunk,
+                discontinuous: false,
             })
             .expect("finite contiguous input");
     }

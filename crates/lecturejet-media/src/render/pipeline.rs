@@ -9,6 +9,8 @@ use crate::{AudioMode, CancelToken, Discovery, MediaError};
 
 const MAX_STARTUP_AUDIO_SAMPLES: usize = 256;
 const MAX_STARTUP_VIDEO_SAMPLES: usize = 128;
+const MAX_AUDIO_APPSINK_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_VIDEO_APPSINK_BYTES: u64 = 32 * 1024 * 1024;
 
 pub(crate) struct PipelineShutdown(pub(crate) gst::Pipeline);
 
@@ -43,6 +45,7 @@ pub(crate) fn build_input(
         .property("emit-signals", false)
         .property("sync", false)
         .property("max-buffers", 8u32)
+        .property("max-bytes", MAX_AUDIO_APPSINK_BYTES)
         .property("drop", false)
         .build()
         .map_err(|e| MediaError::Pipeline(e.to_string()))?
@@ -53,6 +56,7 @@ pub(crate) fn build_input(
         .property("emit-signals", false)
         .property("sync", false)
         .property("max-buffers", 4u32)
+        .property("max-bytes", MAX_VIDEO_APPSINK_BYTES)
         .property("drop", false)
         .build()
         .map_err(|e| MediaError::Pipeline(e.to_string()))?

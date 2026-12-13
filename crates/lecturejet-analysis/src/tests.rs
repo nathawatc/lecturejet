@@ -5,6 +5,7 @@ fn pcm(start: u64, values: &[f32]) -> PcmSpan<'_> {
     PcmSpan {
         start: SampleIndex48k::new(start),
         samples: values,
+        discontinuous: false,
     }
 }
 
@@ -287,11 +288,38 @@ fn differential_matches_go_baseline_ea5e2a6() {
 }
 
 #[test]
-fn gaps_do_not_join_quiet_material() {
+fn discontinuities_do_not_join_quiet_material() {
     let policy = SilencePolicy::new(-38.0, 10, 0).unwrap();
     let mut detector = Detector::new(policy);
     detector.consume(pcm(0, &[0.0; 480])).unwrap();
-    detector.consume(pcm(960, &[0.0; 480])).unwrap();
+    detector
+        .consume(PcmSpan {
+            start: SampleIndex48k::new(480),
+            samples: &[0.0; 480],
+            discontinuous: true,
+        })
+        .unwrap();
+    assert_eq!(detector.finish().unwrap().silences().len(), 2);
+}
+
+#[test]
+fn discontinuity_at_same_sample_boundary_does_not_join_quiet_windows() {
+    let policy = SilencePolicy::new(-38.0, 10, 0).unwrap();
+    let mut detector = Detector::new(policy);
+    detector
+        .consume(PcmSpan {
+            start: SampleIndex48k::new(0),
+            samples: &[0.0; 480],
+            discontinuous: false,
+        })
+        .unwrap();
+    detector
+        .consume(PcmSpan {
+            start: SampleIndex48k::new(480),
+            samples: &[0.0; 480],
+            discontinuous: true,
+        })
+        .unwrap();
     assert_eq!(detector.finish().unwrap().silences().len(), 2);
 }
 

@@ -45,6 +45,7 @@ pub enum MediaError {
     Discovery(String),
     MissingPlugin(String),
     NoAudioStream,
+    SourceTooLong,
     NoVideoStream,
     AmbiguousStreamBinding,
     UnsupportedAudio(String),

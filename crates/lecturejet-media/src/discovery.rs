@@ -2,7 +2,7 @@ use crate::{Discovery, MediaError, Runtime, StreamIdentity, StreamInfo};
 use gstreamer as gst;
 
 use gstreamer_pbutils::{self as pbutils, prelude::DiscovererStreamInfoExt};
-use lecturejet_core::SourceTime;
+use lecturejet_core::{MAX_SOURCE_NANOS, SourceTime};
 #[cfg(unix)]
 use std::os::fd::AsRawFd;
 #[cfg(unix)]
@@ -80,9 +80,13 @@ impl Runtime {
                 ));
             }
         }
-        let duration = info
-            .duration()
-            .and_then(|d| SourceTime::from_nanos(d.nseconds()));
+        let duration = match info.duration() {
+            Some(duration) if duration.nseconds() > MAX_SOURCE_NANOS => {
+                return Err(MediaError::SourceTooLong);
+            }
+            Some(duration) => SourceTime::from_nanos(duration.nseconds()),
+            None => None,
+        };
         let selected_audio_identity = StreamIdentity::from_info(&audio[0])?;
         Ok(Discovery {
             uri,
