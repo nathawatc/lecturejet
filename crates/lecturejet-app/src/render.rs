@@ -70,11 +70,12 @@ impl PreparedRender {
                 })?;
             Ok(finalized.into_file())
         })?;
-        if !self.opened.unchanged()? {
-            sealed.discard();
-            return Err(RenderError::InputChanged);
-        }
-        Ok(sealed.publish(gate, cancel)?)
+        sealed
+            .publish_if_unchanged(&self.opened, gate, cancel)
+            .map_err(|error| match error {
+                PublicationError::InputChanged => RenderError::InputChanged,
+                other => RenderError::Publication(other),
+            })
     }
 }
 

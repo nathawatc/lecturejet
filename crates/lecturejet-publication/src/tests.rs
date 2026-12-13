@@ -125,6 +125,31 @@ fn dropping_prepared_and_sealed_outputs_cleans_up_stage_dirs() {
 }
 
 #[test]
+fn publish_if_unchanged_rejects_mutation_before_commit() {
+    let root = temp_dir("pub-input-check");
+    let input = root.join("input");
+    let destination = root.join("output.mp4");
+    fs::write(&input, b"before").unwrap();
+    let opened = OpenedInput::open(&input).unwrap();
+    let sealed = PreparedDestination::prepare(&destination, PublishMode::NoReplace)
+        .unwrap()
+        .stage()
+        .unwrap()
+        .write_and_seal(|mut file| {
+            file.write_all(b"complete")?;
+            Ok(file)
+        })
+        .unwrap();
+    fs::write(&input, b"after!").unwrap();
+    assert!(matches!(
+        sealed.publish_if_unchanged(&opened, &CommitGate::new(), &CancelToken::new()),
+        Err(PublicationError::InputChanged)
+    ));
+    assert!(!destination.exists());
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
 fn no_replace_publish_race_returns_destination_exists_and_cleans_stage() {
     let root = temp_dir("pub-noreplace");
     let destination = root.join("output.mp4");
@@ -141,6 +166,32 @@ fn no_replace_publish_race_returns_destination_exists_and_cleans_stage() {
     ));
     assert_eq!(fs::read(&destination).unwrap(), b"raced");
     assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
+    let _ = fs::remove_dir_all(root);
+}
+
+#[cfg(unix)]
+#[test]
+fn symlinked_destination_parent_is_rejected() {
+    let root = temp_dir("pub-parent-symlink");
+    let real = root.join("real");
+    let redirected = root.join("redirected");
+    fs::create_dir(&real).unwrap();
+    fs::create_dir(&redirected).unwrap();
+    std::os::unix::fs::symlink(&redirected, root.join("alias")).unwrap();
+    assert!(matches!(
+        PreparedDestination::prepare(&root.join("alias/output.mp4"), PublishMode::NoReplace),
+        Err(PublicationError::Io(_))
+    ));
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn probe_ignores_stale_legacy_probe_name() {
+    let root = temp_dir("pub-probe");
+    let legacy = root.join(format!(".lecturejet-probe-{}", std::process::id()));
+    fs::write(&legacy, b"stale").unwrap();
+    crate::probe_stage_dir(&root).unwrap();
+    assert!(legacy.exists());
     let _ = fs::remove_dir_all(root);
 }
 
