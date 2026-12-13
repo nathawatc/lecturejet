@@ -1,6 +1,6 @@
+use crate::PublishMode;
 use crate::analysis::AnalysisOutput;
-use crate::{MediaCancelToken, PublishMode};
-use lecturejet_core::{CommitGate, EditPlan};
+use lecturejet_core::{CancelToken, CommitGate, EditPlan};
 use lecturejet_media::{MediaError, ProgressSink, RenderProfile, Runtime};
 use lecturejet_publication::{PreparedDestination, PublicationError, PublicationOutcome};
 use std::path::Path;
@@ -48,7 +48,7 @@ impl PreparedRender {
         self,
         destination: &Path,
         mode: PublishMode,
-        cancel: &MediaCancelToken,
+        cancel: &CancelToken,
         gate: &CommitGate,
         progress: Option<&mut dyn ProgressSink>,
     ) -> Result<PublicationOutcome, RenderError> {

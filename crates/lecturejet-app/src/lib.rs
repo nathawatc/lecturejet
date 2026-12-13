@@ -4,7 +4,6 @@ mod analysis;
 mod render;
 
 pub use analysis::{AnalysisJob, AnalysisOutput, AnalyzeError};
-pub(crate) use lecturejet_media::CancelToken as MediaCancelToken;
 pub use lecturejet_media::{
     AudioMode, MediaError, ProgressSink, RenderProfile, Runtime, SoftwareOutput,
     discover_vaapi_devices,

@@ -71,7 +71,6 @@ impl std::error::Error for MediaError {}
 pub struct AudioChunk<'a> {
     pub(crate) start: SampleIndex48k,
     pub(crate) samples: &'a [f32],
-    pub(crate) pts: Option<SourceTime>,
     pub(crate) discont: bool,
 }
 impl<'a> AudioChunk<'a> {
@@ -80,9 +79,6 @@ impl<'a> AudioChunk<'a> {
     }
     pub fn samples(&self) -> &'a [f32] {
         self.samples
-    }
-    pub fn pts(&self) -> Option<SourceTime> {
-        self.pts
     }
     pub fn is_discontinuous(&self) -> bool {
         self.discont
@@ -122,39 +118,30 @@ impl StreamIdentity {
             caps: info.caps.clone(),
         })
     }
-    pub fn ordinal(&self) -> usize {
-        self.ordinal
-    }
     pub fn stream_id(&self) -> &str {
         &self.stream_id
     }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct PresentationOffset(i128);
+pub(crate) struct PresentationOffset(i128);
 impl PresentationOffset {
-    pub const fn from_nanos(nanos: i128) -> Self {
+    pub(crate) const fn from_nanos(nanos: i128) -> Self {
         Self(nanos)
-    }
-    pub const fn as_nanos(self) -> i128 {
-        self.0
-    }
-    pub fn map(self, timestamp: i128) -> Option<i128> {
-        timestamp.checked_sub(self.0)
     }
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct TimestampMapper {
+pub(crate) struct TimestampMapper {
     origin: i128,
 }
 impl TimestampMapper {
-    pub const fn new(origin: PresentationOffset) -> Self {
+    pub(crate) const fn new(origin: PresentationOffset) -> Self {
         Self { origin: origin.0 }
     }
-    pub fn map(self, timestamp: i128) -> Option<i128> {
+    pub(crate) fn map(self, timestamp: i128) -> Option<i128> {
         timestamp.checked_sub(self.origin)
     }
-    pub fn sample_index(self, timestamp: i128) -> Option<u64> {
+    pub(crate) fn sample_index(self, timestamp: i128) -> Option<u64> {
         let relative = self.map(timestamp)?;
         if relative < 0 {
             return None;
@@ -207,7 +194,7 @@ pub struct Runtime {
     pub(crate) _private: (),
 }
 impl Runtime {
-    pub fn factory_available(&self, name: &str) -> bool {
+    pub(crate) fn factory_available(&self, name: &str) -> bool {
         gst::ElementFactory::find(name).is_some()
     }
     pub fn initialize() -> Result<Self, MediaError> {

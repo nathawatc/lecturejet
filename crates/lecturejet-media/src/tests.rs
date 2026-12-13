@@ -1,5 +1,6 @@
 use super::*;
 use crate::audio::scan_samples;
+use crate::domain::{PresentationOffset, TimestampMapper};
 use gstreamer as gst;
 use gstreamer::prelude::*;
 use gstreamer_app as gst_app;

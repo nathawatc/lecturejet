@@ -4,7 +4,7 @@ use crate::{
 use gstreamer as gst;
 use gstreamer::prelude::*;
 use gstreamer_app as gst_app;
-use lecturejet_core::{SAMPLE_RATE, SampleIndex48k, SourceTime};
+use lecturejet_core::{SAMPLE_RATE, SampleIndex48k};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ScanReceipt {
@@ -42,6 +42,15 @@ impl Runtime {
         result
     }
 }
+pub(crate) fn mono_f32_caps() -> gst::Caps {
+    gst::Caps::builder("audio/x-raw")
+        .field("format", "F32LE")
+        .field("layout", "interleaved")
+        .field("rate", SAMPLE_RATE as i32)
+        .field("channels", 1i32)
+        .build()
+}
+
 pub(crate) fn build_audio_filter_bin(mode: AudioMode) -> Result<gst::Bin, MediaError> {
     let filter = gst::Bin::new();
     let convert = gst::ElementFactory::make("audioconvert")
@@ -50,12 +59,7 @@ pub(crate) fn build_audio_filter_bin(mode: AudioMode) -> Result<gst::Bin, MediaE
     let resample = gst::ElementFactory::make("audioresample")
         .build()
         .map_err(|e| MediaError::Pipeline(e.to_string()))?;
-    let caps = gst::Caps::builder("audio/x-raw")
-        .field("format", "F32LE")
-        .field("layout", "interleaved")
-        .field("rate", SAMPLE_RATE as i32)
-        .field("channels", 1i32)
-        .build();
+    let caps = mono_f32_caps();
     let capsfilter = gst::ElementFactory::make("capsfilter")
         .property("caps", &caps)
         .build()
@@ -236,7 +240,6 @@ pub(crate) fn scan_samples<C: PcmConsumer>(
             let chunk = AudioChunk {
                 start: SampleIndex48k::new(start),
                 samples: &scratch,
-                pts: relative_nanos.and_then(SourceTime::from_nanos),
                 discont,
             };
             next = start

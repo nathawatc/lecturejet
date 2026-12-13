@@ -1,4 +1,4 @@
-use clap::{Args, Parser, Subcommand, ValueEnum};
+use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
 use clap_complete::Shell;
 use serde::Deserialize;
 use std::path::PathBuf;
@@ -161,6 +161,28 @@ pub enum Command {
 pub struct Arguments {
     #[command(subcommand)]
     pub command: Option<Command>,
+}
+
+impl Arguments {
+    pub fn parse() -> Self {
+        <Self as clap::Parser>::parse()
+    }
+}
+
+pub fn completions(shell: Shell) -> String {
+    let mut command = Arguments::command();
+    let mut output = Vec::new();
+    clap_complete::generate(shell, &mut command, "lecturejet", &mut output);
+    String::from_utf8(output).expect("completion output is UTF-8")
+}
+
+pub fn root_help() -> String {
+    let mut command = Arguments::command();
+    let mut output = Vec::new();
+    command
+        .write_long_help(&mut output)
+        .expect("help output is writable");
+    String::from_utf8(output).expect("help output is UTF-8")
 }
 
 fn parse_threshold(value: &str) -> Result<f32, String> {
