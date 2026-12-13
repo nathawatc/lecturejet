@@ -30,7 +30,9 @@ pub(crate) fn wizard(
 
     if let Some(locked) = pinned_output.and_then(container_from_extension) {
         options.container = locked;
-    } else {
+    } else if !options.container_is_explicit()
+        && !(options.video_codec_is_explicit() && options.video_codec != VideoCodec::Auto)
+    {
         let container_default = match options.container {
             Container::Mp4 => 0,
             Container::Mkv => 1,
@@ -41,15 +43,21 @@ pub(crate) fn wizard(
             1 => Container::Mkv,
             _ => Container::Webm,
         };
+    } else if !options.container_is_explicit() {
+        options.container = match options.video_codec {
+            VideoCodec::Vp9 => Container::Webm,
+            VideoCodec::Hevc | VideoCodec::H264 => Container::Mp4,
+            VideoCodec::Auto => options.container,
+        };
     }
 
-    if options.container == Container::Webm {
+    if options.container == Container::Webm && !options.video_codec_is_explicit() {
         let codec_default = usize::from(options.video_codec == VideoCodec::Vp9);
         options.video_codec = match select("Video codec", &["auto (vp8)", "vp9"], codec_default)? {
             1 => VideoCodec::Vp9,
             _ => VideoCodec::Auto,
         };
-    } else {
+    } else if !options.video_codec_is_explicit() {
         let codec_default = match options.video_codec {
             VideoCodec::Auto | VideoCodec::Vp9 => 0,
             VideoCodec::Hevc => 1,
@@ -74,36 +82,41 @@ pub(crate) fn wizard(
         Some(node) => format!("require (VAAPI: {node})"),
         None => "require (no VAAPI device detected)".to_owned(),
     };
-    if options.video_codec == VideoCodec::Hevc {
-        let hw_default = usize::from(options.hardware == HardwarePolicy::Require);
-        let hw_labels = [prefer_label.as_str(), require_label.as_str()];
-        options.hardware = match select("Hardware", &hw_labels, hw_default)? {
-            1 => HardwarePolicy::Require,
-            _ => HardwarePolicy::Prefer,
-        };
-    } else {
-        let hw_default = match options.hardware {
-            HardwarePolicy::Prefer => 0,
-            HardwarePolicy::Require => 1,
-            HardwarePolicy::Off => 2,
-        };
-        let hw_labels = [
-            prefer_label.as_str(),
-            require_label.as_str(),
-            "off (software)",
-        ];
-        options.hardware = match select("Hardware", &hw_labels, hw_default)? {
-            0 => HardwarePolicy::Prefer,
-            1 => HardwarePolicy::Require,
-            _ => {
-                options.vaapi_device = None;
-                HardwarePolicy::Off
-            }
-        };
+    if !options.hardware_is_explicit() {
+        if options.video_codec == VideoCodec::Hevc {
+            let hw_default = usize::from(options.hardware == HardwarePolicy::Require);
+            let hw_labels = [prefer_label.as_str(), require_label.as_str()];
+            options.hardware = match select("Hardware", &hw_labels, hw_default)? {
+                1 => HardwarePolicy::Require,
+                _ => HardwarePolicy::Prefer,
+            };
+        } else {
+            let hw_default = match options.hardware {
+                HardwarePolicy::Prefer => 0,
+                HardwarePolicy::Require => 1,
+                HardwarePolicy::Off => 2,
+            };
+            let hw_labels = [
+                prefer_label.as_str(),
+                require_label.as_str(),
+                "off (software)",
+            ];
+            options.hardware = match select("Hardware", &hw_labels, hw_default)? {
+                0 => HardwarePolicy::Prefer,
+                1 => HardwarePolicy::Require,
+                _ => {
+                    options.vaapi_device = None;
+                    HardwarePolicy::Off
+                }
+            };
+        }
     }
 
-    let rnnoise_default = usize::from(options.analysis.rnnoise);
-    options.analysis.rnnoise = select("RNNoise denoising", &["Off", "On"], rnnoise_default)? == 1;
+    if !options.rnnoise_is_explicit() {
+        let rnnoise_default = usize::from(options.analysis.rnnoise);
+        options.analysis.rnnoise =
+            select("RNNoise denoising", &["Off", "On"], rnnoise_default)? == 1;
+    }
 
     Ok(())
 }

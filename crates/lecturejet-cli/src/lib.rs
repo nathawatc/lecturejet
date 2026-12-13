@@ -5,9 +5,9 @@ mod config;
 mod report;
 
 pub use args::{
-    AnalysisOptions, Arguments, Command, CommonOptions, Container, DoctorOptions, FormatOptions,
-    HardwarePolicy, OutputFormat, OutputOptions, ProfileOptions, ProgressMode, RenderOptions,
-    VideoCodec, completions, root_help,
+    AnalysisOptions, Arguments, Command, CommonOptions, CompletionShell, Container, DoctorOptions,
+    FormatOptions, HardwarePolicy, OutputFormat, OutputOptions, ProfileOptions, ProgressMode,
+    RenderOptions, VideoCodec, completions, root_help,
 };
 pub use config::{
     ConfigAnalysis, ConfigFile, ConfigRender, ResolvedAnalysis, ResolvedCommon, ResolvedProfile,

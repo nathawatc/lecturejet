@@ -8,12 +8,14 @@ pub const DEFAULT_MIN_SILENCE_MS: u64 = 450;
 pub const DEFAULT_MARGIN_MS: u64 = 150;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, ValueEnum, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum OutputFormat {
     #[default]
     Text,
     Json,
 }
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, ValueEnum, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum ProgressMode {
     #[default]
     Auto,
@@ -21,6 +23,7 @@ pub enum ProgressMode {
     Off,
 }
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, ValueEnum, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Container {
     #[default]
     Mp4,
@@ -28,6 +31,7 @@ pub enum Container {
     Webm,
 }
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, ValueEnum, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum VideoCodec {
     #[default]
     Auto,
@@ -36,6 +40,7 @@ pub enum VideoCodec {
     Vp9,
 }
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, ValueEnum, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum HardwarePolicy {
     #[default]
     Prefer,
@@ -123,6 +128,27 @@ pub struct DoctorOptions {
     pub output_dir: Option<PathBuf>,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
+pub enum CompletionShell {
+    Bash,
+    Elvish,
+    Fish,
+    PowerShell,
+    Zsh,
+}
+
+impl From<CompletionShell> for Shell {
+    fn from(shell: CompletionShell) -> Self {
+        match shell {
+            CompletionShell::Bash => Self::Bash,
+            CompletionShell::Elvish => Self::Elvish,
+            CompletionShell::Fish => Self::Fish,
+            CompletionShell::PowerShell => Self::PowerShell,
+            CompletionShell::Zsh => Self::Zsh,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Subcommand)]
 pub enum Command {
     Render {
@@ -148,7 +174,7 @@ pub enum Command {
         options: DoctorOptions,
     },
     Completions {
-        shell: Shell,
+        shell: CompletionShell,
     },
 }
 
@@ -169,9 +195,10 @@ impl Arguments {
     }
 }
 
-pub fn completions(shell: Shell) -> String {
+pub fn completions(shell: CompletionShell) -> String {
     let mut command = Arguments::command();
     let mut output = Vec::new();
+    let shell: Shell = shell.into();
     clap_complete::generate(shell, &mut command, "lecturejet", &mut output);
     String::from_utf8(output).expect("completion output is UTF-8")
 }

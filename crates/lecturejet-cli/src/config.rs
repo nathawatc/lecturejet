@@ -22,6 +22,7 @@ pub struct ConfigAnalysis {
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ConfigRender {
+    #[serde(rename = "container")]
     pub container: Option<Container>,
     pub video_codec: Option<VideoCodec>,
     pub hardware: Option<HardwarePolicy>,
@@ -56,6 +57,10 @@ pub struct ResolvedRender {
     pub video_codec: VideoCodec,
     pub hardware: HardwarePolicy,
     pub vaapi_device: Option<PathBuf>,
+    container_explicit: bool,
+    video_codec_explicit: bool,
+    hardware_explicit: bool,
+    rnnoise_explicit: bool,
     pub in_place: bool,
     pub force: bool,
     pub interactive: bool,
@@ -128,6 +133,15 @@ pub fn resolve_render_for_output(
         video_codec: profile.video_codec,
         hardware: profile.hardware,
         vaapi_device: profile.vaapi_device,
+        container_explicit: raw.profile.container.is_some()
+            || config.is_some_and(|c| c.render.container.is_some())
+            || inferred.is_some(),
+        video_codec_explicit: raw.profile.video_codec.is_some()
+            || config.is_some_and(|c| c.render.video_codec.is_some()),
+        hardware_explicit: raw.profile.hardware.is_some()
+            || config.is_some_and(|c| c.render.hardware.is_some()),
+        rnnoise_explicit: raw.analysis.rnnoise.is_some()
+            || config.is_some_and(|c| c.analysis.rnnoise.is_some()),
         in_place: raw.in_place,
         force: raw.force,
         interactive: raw.interactive,
@@ -226,6 +240,24 @@ fn validate_analysis(analysis: &ResolvedAnalysis) -> Result<(), String> {
     Ok(())
 }
 
+impl ResolvedRender {
+    pub fn container_is_explicit(&self) -> bool {
+        self.container_explicit
+    }
+
+    pub fn video_codec_is_explicit(&self) -> bool {
+        self.video_codec_explicit
+    }
+
+    pub fn hardware_is_explicit(&self) -> bool {
+        self.hardware_explicit
+    }
+
+    pub fn rnnoise_is_explicit(&self) -> bool {
+        self.rnnoise_explicit
+    }
+}
+
 pub fn validate_options(options: &ResolvedRender) -> Result<(), String> {
     if options.format == OutputFormat::Json && options.interactive {
         return Err("--interactive cannot be combined with --format json".into());
@@ -271,6 +303,17 @@ mod tests {
             },
             config: None,
         }
+    }
+
+    #[test]
+    fn config_accepts_cli_enum_spellings() {
+        let config = parse_config(
+            "version = 1\n[render]\ncontainer = \"webm\"\nvideo_codec = \"vp9\"\nhardware = \"off\"\n",
+        )
+        .unwrap();
+        assert_eq!(config.render.container, Some(Container::Webm));
+        assert_eq!(config.render.video_codec, Some(VideoCodec::Vp9));
+        assert_eq!(config.render.hardware, Some(HardwarePolicy::Off));
     }
 
     #[test]
