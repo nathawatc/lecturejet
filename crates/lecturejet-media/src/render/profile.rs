@@ -6,8 +6,9 @@ use gstreamer::prelude::*;
 
 use crate::{AudioMode, Discovery, MediaError, Runtime, discover_vaapi_devices};
 
-const BASE_FACTORIES: [&str; 7] = [
+const BASE_FACTORIES: [&str; 8] = [
     "playbin",
+    "uridecodebin3",
     "appsink",
     "appsrc",
     "fdsink",

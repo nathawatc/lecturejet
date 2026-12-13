@@ -5,12 +5,21 @@ use gstreamer as gst;
 use gstreamer::prelude::*;
 use gstreamer_app as gst_app;
 use lecturejet_core::{SAMPLE_RATE, SampleIndex48k};
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ScanReceipt {
     pub samples: u64,
     pub buffers: u64,
 }
+struct PipelineCleanup(gst::Pipeline);
+
+impl Drop for PipelineCleanup {
+    fn drop(&mut self) {
+        let _ = self.0.set_state(gst::State::Null);
+    }
+}
+
 impl Runtime {
     pub fn scan_audio<C: PcmConsumer>(
         &self,
@@ -29,19 +38,50 @@ impl Runtime {
         consumer: &mut C,
         progress: Option<&mut dyn ProgressSink>,
     ) -> Result<ScanReceipt, MediaError> {
+        if cancel.is_cancelled() {
+            return Err(MediaError::Cancelled);
+        }
         if mode == AudioMode::DenoisedMono && gst::ElementFactory::find("audiornnoise").is_none() {
             return Err(MediaError::RequestedDenoiserUnavailable);
         }
-        let (pipeline, appsink) =
-            build_audio_pipeline(&discovery.uri, discovery.selected_audio, mode)?;
+        let (pipeline, appsink) = build_audio_pipeline(
+            &discovery.uri,
+            discovery.selected_audio_identity.stream_id(),
+            mode,
+        )?;
+        let cleanup = PipelineCleanup(pipeline.clone());
+        pipeline
+            .set_state(gst::State::Paused)
+            .map_err(|e| MediaError::Pipeline(format!("paused: {e:?}")))?;
         pipeline
             .set_state(gst::State::Playing)
             .map_err(|e| MediaError::Pipeline(format!("playing: {e:?}")))?;
-        let result = scan_samples(&pipeline, &appsink, cancel, consumer, progress);
-        let _ = pipeline.set_state(gst::State::Null);
-        result
+        let startup_pad = pipeline
+            .by_name("lecturejet-audio-filter")
+            .and_then(|filter| filter.static_pad("sink"))
+            .ok_or_else(|| MediaError::Pipeline("audio filter sink missing".into()))?;
+        let startup_deadline = Instant::now() + AUDIO_STARTUP_TIMEOUT;
+        let result = scan_samples(
+            &pipeline,
+            &appsink,
+            cancel,
+            consumer,
+            progress,
+            Some((&startup_pad, startup_deadline)),
+        );
+        let linked = pipeline
+            .by_name("lecturejet-audio-filter")
+            .and_then(|filter| filter.static_pad("sink"))
+            .is_some_and(|pad| pad.is_linked());
+        drop(cleanup);
+        let result = result?;
+        if !linked {
+            return Err(MediaError::AmbiguousStreamBinding);
+        }
+        Ok(result)
     }
 }
+
 pub(crate) fn mono_f32_caps() -> gst::Caps {
     gst::Caps::builder("audio/x-raw")
         .field("format", "F32LE")
@@ -114,33 +154,20 @@ pub(crate) fn build_audio_filter_bin(mode: AudioMode) -> Result<gst::Bin, MediaE
     Ok(filter)
 }
 
-fn build_audio_pipeline(
+pub(crate) fn build_audio_pipeline(
     uri: &str,
-    selected_audio: usize,
+    selected_stream_id: &str,
     mode: AudioMode,
 ) -> Result<(gst::Pipeline, gst_app::AppSink), MediaError> {
     let pipeline = gst::Pipeline::new();
-    let playbin = gst::ElementFactory::make("playbin")
+    let source = gst::ElementFactory::make("uridecodebin3")
+        .name("lecturejet-audio-source")
         .property("uri", uri)
-        .property("current-audio", selected_audio as i32)
-        .build()
-        .map_err(|e| MediaError::Pipeline(e.to_string()))?;
-    let flags = playbin.property_value("flags");
-    let flags_class = gst::glib::FlagsClass::with_type(flags.type_())
-        .ok_or_else(|| MediaError::Pipeline("playbin flags type is not a flags class".into()))?;
-    let audio_flag = flags_class
-        .value(0x0000_0002)
-        .ok_or_else(|| MediaError::Pipeline("playbin AUDIO flag is unavailable".into()))?
-        .to_value(&flags_class);
-    playbin.set_property("flags", &audio_flag);
-    let video_sink = gst::ElementFactory::make("fakesink")
-        .name("lecturejet-audio-video-sink")
-        .property("async", false)
-        .property("sync", false)
-        .property("enable-last-sample", false)
+        .property("caps", gst::Caps::builder("audio/x-raw").build())
         .build()
         .map_err(|e| MediaError::Pipeline(e.to_string()))?;
     let filter = build_audio_filter_bin(mode)?;
+    filter.set_property("name", "lecturejet-audio-filter");
     let sink = gst::ElementFactory::make("appsink")
         .name("lecturejet-audio-sink")
         .property("emit-signals", false)
@@ -151,21 +178,67 @@ fn build_audio_pipeline(
         .property("wait-on-eos", false)
         .build()
         .map_err(|e| MediaError::Pipeline(e.to_string()))?;
-    playbin.set_property("audio-filter", &filter);
-    playbin.set_property("audio-sink", &sink);
-    playbin.set_property("video-sink", &video_sink);
     pipeline
-        .add(&playbin)
+        .add(&source)
+        .and_then(|_| pipeline.add(&filter))
+        .and_then(|_| pipeline.add(&sink))
         .map_err(|e| MediaError::Pipeline(e.to_string()))?;
+    filter
+        .link(&sink)
+        .map_err(|e| MediaError::Pipeline(e.to_string()))?;
+    let selected_stream_id = selected_stream_id.to_owned();
+    let pad_stream_id = selected_stream_id.clone();
+    source.connect("select-stream", false, move |values| {
+        let selected = values
+            .get(2)
+            .and_then(|value| value.get::<gst::Stream>().ok())
+            .and_then(|stream| stream.stream_id())
+            .is_some_and(|stream_id| stream_id == selected_stream_id);
+        Some((selected as i32).to_value())
+    });
+    let filter_sink = filter
+        .static_pad("sink")
+        .ok_or_else(|| MediaError::Pipeline("audio filter sink missing".into()))?;
+    source.connect_pad_added(move |element, pad| {
+        let Some(stream_id) = pad.stream_id() else {
+            return;
+        };
+        if stream_id != pad_stream_id {
+            return;
+        }
+        let caps = pad.query_caps(None);
+        if !caps
+            .iter()
+            .any(|structure| structure.name().starts_with("audio/x-raw"))
+        {
+            post_link_error(element, "selected stream did not expose raw audio");
+            return;
+        }
+        if filter_sink.is_linked() {
+            post_link_error(element, "multiple selected audio pads were exposed");
+            return;
+        }
+        if let Err(error) = pad.link(&filter_sink) {
+            post_link_error(
+                element,
+                &format!("linking selected audio pad failed: {error:?}"),
+            );
+        }
+    });
     let appsink = sink
         .downcast::<gst_app::AppSink>()
         .map_err(|_| MediaError::Pipeline("audio sink has wrong type".into()))?;
     Ok((pipeline, appsink))
 }
+
+fn post_link_error(source: &gst::Element, detail: &str) {
+    let _ = source.post_message(gst::message::Error::new(gst::CoreError::Failed, detail));
+}
 /// Maximum PTS quantization jitter (2 ms at 48 kHz) tolerated on contiguous
 /// (non-DISCONT) audio buffers from millisecond-quantized containers like Matroska.
 const CONTIGUOUS_PTS_JITTER_SAMPLES: u64 = 96;
 const MAX_AUDIO_APPSINK_BYTES: u64 = 4 * 1024 * 1024;
+const AUDIO_STARTUP_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub(crate) fn align_audio_sample_start(
     mapped: Option<u64>,
@@ -190,6 +263,7 @@ pub(crate) fn scan_samples<C: PcmConsumer>(
     cancel: &CancelToken,
     consumer: &mut C,
     mut progress: Option<&mut dyn ProgressSink>,
+    startup: Option<(&gst::Pad, Instant)>,
 ) -> Result<ScanReceipt, MediaError> {
     let mut next = 0u64;
     let mut origin_nanos = None;
@@ -198,6 +272,12 @@ pub(crate) fn scan_samples<C: PcmConsumer>(
     loop {
         if cancel.is_cancelled() {
             return Err(MediaError::Cancelled);
+        }
+        if let Some((pad, deadline)) = startup
+            && !pad.is_linked()
+            && Instant::now() >= deadline
+        {
+            return Err(MediaError::Pipeline("audio startup timed out".into()));
         }
         if let Some(sample) = sink.try_pull_sample(gst::ClockTime::from_mseconds(100)) {
             let buffer = sample

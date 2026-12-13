@@ -185,6 +185,10 @@ impl Discovery {
     pub fn selected_audio_identity(&self) -> &StreamIdentity {
         &self.selected_audio_identity
     }
+    #[cfg(test)]
+    pub(crate) fn set_selected_audio_stream_id_for_test(&mut self, stream_id: &str) {
+        self.selected_audio_identity.stream_id = stream_id.to_owned();
+    }
     pub fn missing_plugins(&self) -> &[String] {
         &self.missing_plugins
     }

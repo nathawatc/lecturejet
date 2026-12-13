@@ -268,3 +268,76 @@ fn software_webm_render_finishes_with_real_eos() {
     }
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[test]
+fn render_input_uses_the_discovered_audio_track_pcm() {
+    if std::env::var_os("LECTUREJET_REAL_MEDIA").is_none() {
+        eprintln!(
+            "skipping opt-in real-media render audio qualification; set LECTUREJET_REAL_MEDIA=1"
+        );
+        return;
+    }
+    let root = std::env::temp_dir().join(format!(
+        "lecturejet-render-audio-track-{}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&root).unwrap();
+    let input = root.join("input.mp4");
+    let status = std::process::Command::new("ffmpeg")
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=64x64:rate=30:duration=1.2",
+            "-f",
+            "lavfi",
+            "-i",
+            "anullsrc=channel_layout=mono:sample_rate=48000:duration=1.2",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=880:sample_rate=48000:duration=1.2",
+            "-map",
+            "0:v",
+            "-map",
+            "1:a",
+            "-map",
+            "2:a",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-ar",
+            "48000",
+            "-shortest",
+            "-y",
+        ])
+        .arg(&input)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let runtime = Runtime::initialize().unwrap();
+    let discovery = runtime.discover(&input).unwrap();
+    let (pipeline, audio, _video) =
+        super::pipeline::build_input(&discovery, AudioMode::Mono).unwrap();
+    pipeline.set_state(gst::State::Playing).unwrap();
+    let sample = audio
+        .try_pull_sample(gst::ClockTime::from_seconds(5))
+        .expect("render audio did not produce PCM");
+    let buffer = sample.buffer().unwrap();
+    let map = buffer.map_readable().unwrap();
+    let (words, remainder) = map.as_slice().as_chunks::<4>();
+    assert!(remainder.is_empty());
+    let max_abs = words
+        .iter()
+        .map(|word| f32::from_le_bytes(*word).abs())
+        .fold(0.0, f32::max);
+    let _ = pipeline.set_state(gst::State::Null);
+    assert!(max_abs < 0.01, "render selected the non-silent audio track");
+    let _ = std::fs::remove_dir_all(root);
+}

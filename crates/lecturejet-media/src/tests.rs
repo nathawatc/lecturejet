@@ -102,6 +102,70 @@ fn real_wav_discovery_and_bounded_scan_preserve_sample_identity() {
 }
 
 #[test]
+fn missing_selected_stream_fails_without_waiting_for_a_pad() {
+    let path = std::env::temp_dir().join(format!(
+        "lecturejet-media-missing-{}.wav",
+        std::process::id()
+    ));
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(b"RIFF");
+    bytes.extend_from_slice(&(36u32 + 960).to_le_bytes());
+    bytes.extend_from_slice(b"WAVEfmt ");
+    bytes.extend_from_slice(&16u32.to_le_bytes());
+    bytes.extend_from_slice(&1u16.to_le_bytes());
+    bytes.extend_from_slice(&1u16.to_le_bytes());
+    bytes.extend_from_slice(&48_000u32.to_le_bytes());
+    bytes.extend_from_slice(&96_000u32.to_le_bytes());
+    bytes.extend_from_slice(&2u16.to_le_bytes());
+    bytes.extend_from_slice(&16u16.to_le_bytes());
+    bytes.extend_from_slice(b"data");
+    bytes.extend_from_slice(&960u32.to_le_bytes());
+    bytes.resize(bytes.len() + 960, 0);
+    std::fs::write(&path, bytes).unwrap();
+    let runtime = Runtime::initialize().unwrap();
+    let mut discovery = runtime.discover(&path).unwrap();
+    discovery.set_selected_audio_stream_id_for_test("missing-stream");
+    let cancel = CancelToken::new();
+    let worker_cancel = cancel.clone();
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        let mut collector = Collector::default();
+        let result =
+            runtime.scan_audio(&discovery, AudioMode::Mono, &worker_cancel, &mut collector);
+        sender.send(result).unwrap();
+    });
+    let mut worker = Some(worker);
+    let result = match receiver.recv_timeout(std::time::Duration::from_secs(8)) {
+        Ok(result) => result,
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+            cancel.cancel();
+            match receiver.recv_timeout(std::time::Duration::from_secs(2)) {
+                Ok(result) => {
+                    worker
+                        .take()
+                        .unwrap()
+                        .join()
+                        .expect("finished missing-stream worker");
+                    result
+                }
+                Err(error) => {
+                    panic!("missing selected stream did not stop after cancellation: {error}")
+                }
+            }
+        }
+        Err(error) => panic!("missing-stream worker failed: {error}"),
+    };
+    if let Some(worker) = worker {
+        worker.join().unwrap();
+    }
+    assert!(matches!(
+        result,
+        Err(MediaError::Pipeline(_)) | Err(MediaError::AmbiguousStreamBinding)
+    ));
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
 fn contiguous_container_pts_jitter_snaps_without_breaking_real_discontinuities() {
     use crate::audio::align_audio_sample_start;
 
@@ -179,6 +243,7 @@ fn normalized_gap_is_reported_without_joining_sample_runs() {
         &CancelToken::new(),
         &mut collector,
         None,
+        None,
     )
     .unwrap();
     assert_eq!(receipt.samples, 1_440);
@@ -187,4 +252,76 @@ fn normalized_gap_is_reported_without_joining_sample_runs() {
     assert!(collector.chunks[1].discont);
     assert_eq!(collector.chunks[1].start.as_u64(), 960);
     let _ = pipeline.set_state(gst::State::Null);
+}
+
+#[test]
+fn actual_audio_pipeline_does_not_instantiate_video_decoders() {
+    if std::env::var_os("LECTUREJET_REAL_MEDIA").is_none() {
+        eprintln!("skipping opt-in real-media decoder qualification; set LECTUREJET_REAL_MEDIA=1");
+        return;
+    }
+    let path = std::env::temp_dir().join(format!(
+        "lecturejet-media-decoder-{}.mp4",
+        std::process::id()
+    ));
+    let status = std::process::Command::new("ffmpeg")
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=64x64:rate=30:duration=1.2",
+            "-f",
+            "lavfi",
+            "-i",
+            "anullsrc=channel_layout=mono:sample_rate=48000:duration=1.2",
+            "-map",
+            "0:v",
+            "-map",
+            "1:a",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-ar",
+            "48000",
+            "-shortest",
+            "-y",
+        ])
+        .arg(&path)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let runtime = Runtime::initialize().unwrap();
+    let discovery = runtime.discover(&path).unwrap();
+    let (pipeline, _sink) = crate::audio::build_audio_pipeline(
+        discovery.uri(),
+        discovery.selected_audio_identity().stream_id(),
+        AudioMode::Mono,
+    )
+    .unwrap();
+    let video_decoders = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    pipeline.connect_deep_element_added({
+        let video_decoders = std::sync::Arc::clone(&video_decoders);
+        move |_, _, element| {
+            if let Some(factory) = element.factory() {
+                let klass = factory.klass();
+                if klass.contains("Decoder") && klass.contains("Video") {
+                    video_decoders
+                        .lock()
+                        .unwrap()
+                        .push(factory.name().to_owned());
+                }
+            }
+        }
+    });
+    pipeline.set_state(gst::State::Playing).unwrap();
+    let _ = pipeline.state(Some(gst::ClockTime::from_seconds(5)));
+    let _ = pipeline.set_state(gst::State::Null);
+    assert!(video_decoders.lock().unwrap().is_empty());
+    let _ = std::fs::remove_file(path);
 }
