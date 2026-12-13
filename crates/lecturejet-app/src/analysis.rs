@@ -70,8 +70,14 @@ impl AnalysisJob {
         cancel: &CancelToken,
         mut progress: Option<&mut dyn ProgressSink>,
     ) -> Result<AnalysisOutput, AnalyzeError> {
+        if cancel.is_cancelled() {
+            return Err(MediaError::Cancelled.into());
+        }
         let opened = OpenedInput::open(path)?;
         let runtime = Runtime::initialize()?;
+        if cancel.is_cancelled() {
+            return Err(MediaError::Cancelled.into());
+        }
         #[cfg(unix)]
         let discovery = runtime.discover_file(opened.file())?;
         #[cfg(not(unix))]
