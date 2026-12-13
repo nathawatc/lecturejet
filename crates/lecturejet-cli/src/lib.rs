@@ -14,4 +14,6 @@ pub use config::{
     ResolvedRender, container_from_extension, parse_config, resolve_common, resolve_doctor,
     resolve_render_for_output, validate_options, validate_output_container, validate_profile,
 };
-pub use report::{AnalysisReport, Diagnostic, ProbeReport, Report, encode_report};
+pub use report::{
+    AnalysisReport, Diagnostic, ProbeReport, Report, ReportEncodingError, encode_report,
+};

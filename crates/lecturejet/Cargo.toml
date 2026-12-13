@@ -11,6 +11,7 @@ lecturejet-cli.workspace = true
 lecturejet-ui.workspace = true
 lecturejet-app.workspace = true
 signal-hook.workspace = true
+serde_json.workspace = true
 
 [lints]
 workspace = true

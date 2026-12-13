@@ -75,17 +75,18 @@ pub(crate) fn analyze(input: &Path, options: CommonOptions) -> Result<(), CliErr
         .result
         .observed()
         .ok_or("analysis produced no observed audio")?;
+    let analysis_report = build_analysis_report(&output, observed.len());
     let report = Report {
         schema_version: 1,
         command: "analyze",
         status: "success",
-        result: build_analysis_report(&output, observed.len()),
+        result: serde_json::to_string(&analysis_report).map_err(|error| error.to_string())?,
         diagnostics: Vec::new(),
     };
     if options.format == OutputFormat::Json {
         println!("{}", encode_report(&report).map_err(|e| e.to_string())?);
     } else {
-        print_analysis_summary(&report.result);
+        print_analysis_summary(&analysis_report);
     }
     Ok(())
 }
@@ -116,18 +117,19 @@ pub(crate) fn probe(
             CliError::workflow(format!("render qualification failed: {}", error.message))
         })?;
     }
+    let probe_report = ProbeReport {
+        duration_nanos: discovery.duration().map(|v| v.as_nanos()),
+        audio_streams: discovery.audio_streams().len(),
+        video_streams: discovery.video_stream_count(),
+        seekable: discovery.seekable(),
+        selected_audio: discovery.selected_audio().ordinal,
+        missing_plugins: discovery.missing_plugins().to_vec(),
+    };
     let report = Report {
         schema_version: 1,
         command: "probe",
         status: "success",
-        result: ProbeReport {
-            duration_nanos: discovery.duration().map(|v| v.as_nanos()),
-            audio_streams: discovery.audio_streams().len(),
-            video_streams: discovery.video_stream_count(),
-            seekable: discovery.seekable(),
-            selected_audio: discovery.selected_audio().ordinal,
-            missing_plugins: discovery.missing_plugins().to_vec(),
-        },
+        result: serde_json::to_string(&probe_report).map_err(|error| error.to_string())?,
         diagnostics: Vec::new(),
     };
     if format == OutputFormat::Json {
@@ -135,13 +137,13 @@ pub(crate) fn probe(
     } else {
         println!(
             "audio streams: {}\nvideo streams: {}\nseekable: {}\nmissing plugins: {}",
-            report.result.audio_streams,
-            report.result.video_streams,
-            report.result.seekable,
-            if report.result.missing_plugins.is_empty() {
+            probe_report.audio_streams,
+            probe_report.video_streams,
+            probe_report.seekable,
+            if probe_report.missing_plugins.is_empty() {
                 "none".into()
             } else {
-                report.result.missing_plugins.join(", ")
+                probe_report.missing_plugins.join(", ")
             }
         );
     }
@@ -209,7 +211,7 @@ pub(crate) fn doctor(options: DoctorOptions) -> Result<(), CliError> {
             schema_version: 1,
             command: "doctor",
             status: "success",
-            result: checks,
+            result: serde_json::to_string(&checks).map_err(|error| error.to_string())?,
             diagnostics: Vec::new(),
         };
         println!("{}", encode_report(&report).map_err(|e| e.to_string())?);
@@ -351,7 +353,8 @@ pub(crate) fn render(
             schema_version: 1,
             command: "render",
             status: if exit_code == 0 { "success" } else { "warning" },
-            result: outcome.path.display().to_string(),
+            result: serde_json::to_string(&outcome.path.display().to_string())
+                .map_err(|error| error.to_string())?,
             diagnostics: if exit_code == 0 {
                 Vec::new()
             } else {
