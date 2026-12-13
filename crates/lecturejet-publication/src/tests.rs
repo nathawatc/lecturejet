@@ -185,6 +185,24 @@ fn symlinked_destination_parent_is_rejected() {
     let _ = fs::remove_dir_all(root);
 }
 
+#[cfg(unix)]
+#[test]
+fn intermediate_symlinked_destination_parent_is_rejected() {
+    let root = temp_dir("pub-intermediate-symlink");
+    let real = root.join("real");
+    let nested = real.join("nested");
+    fs::create_dir_all(&nested).unwrap();
+    std::os::unix::fs::symlink(&real, root.join("alias")).unwrap();
+    assert!(matches!(
+        PreparedDestination::prepare(
+            &root.join("alias/nested/output.mp4"),
+            PublishMode::NoReplace
+        ),
+        Err(PublicationError::Io(_))
+    ));
+    let _ = fs::remove_dir_all(root);
+}
+
 #[test]
 fn probe_ignores_stale_legacy_probe_name() {
     let root = temp_dir("pub-probe");

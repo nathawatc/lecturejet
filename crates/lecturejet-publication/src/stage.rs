@@ -42,13 +42,31 @@ pub struct PreparedDestination {
 
 #[cfg(unix)]
 fn open_directory(path: &Path) -> io::Result<File> {
-    let fd = openat(
+    let mut current = File::from(openat(
         CWD,
-        path,
-        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        if path.is_absolute() {
+            Path::new("/")
+        } else {
+            Path::new(".")
+        },
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
         Mode::empty(),
-    )?;
-    Ok(File::from(fd))
+    )?);
+    for component in path.components() {
+        let name = match component {
+            std::path::Component::RootDir | std::path::Component::CurDir => continue,
+            std::path::Component::Normal(name) => name,
+            std::path::Component::ParentDir => std::ffi::OsStr::new(".."),
+            std::path::Component::Prefix(_) => continue,
+        };
+        current = File::from(openat(
+            &current,
+            name,
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        )?);
+    }
+    Ok(current)
 }
 
 #[cfg(unix)]
