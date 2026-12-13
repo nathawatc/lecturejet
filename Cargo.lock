@@ -558,6 +558,7 @@ dependencies = [
  "lecturejet-cli",
  "lecturejet-core",
  "lecturejet-ui",
+ "serde_json",
  "signal-hook",
 ]
 
