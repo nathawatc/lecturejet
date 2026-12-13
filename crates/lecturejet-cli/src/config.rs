@@ -317,6 +317,20 @@ mod tests {
     }
 
     #[test]
+    fn explicit_render_values_are_marked_for_wizard_precedence() {
+        let mut raw = test_render_options();
+        raw.analysis.rnnoise = Some(true);
+        raw.profile.container = Some(Container::Webm);
+        raw.profile.video_codec = Some(VideoCodec::Vp9);
+        raw.profile.hardware = Some(HardwarePolicy::Off);
+        let resolved = resolve_render_for_output(raw, None, None).unwrap();
+        assert!(resolved.container_is_explicit());
+        assert!(resolved.video_codec_is_explicit());
+        assert!(resolved.hardware_is_explicit());
+        assert!(resolved.rnnoise_is_explicit());
+    }
+
+    #[test]
     fn config_does_not_override_explicit_cli_values() {
         let mut raw = test_render_options();
         raw.analysis.threshold = Some(-20.0);
