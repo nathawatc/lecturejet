@@ -6,7 +6,7 @@ use crate::{
     scan, stream_pcm,
     video::Video,
 };
-use lecturejet_core::TimeBase;
+use lecturejet_core::{Analysis, TimeBase};
 use std::{
     fs::File,
     path::Path,
@@ -61,6 +61,34 @@ fn verify_delayed_audio(
     Ok(())
 }
 
+/// Borrow the completed plan and opened encoder for progress reporting only.
+pub trait RenderProgress {
+    fn analyzing(&mut self, samples: u64, estimate: Option<u64>, cuts: usize);
+    fn analyzed(&mut self, analysis: &Analysis);
+    fn rendering(&mut self, samples: u64, analysis: &Analysis, profile: &ResolvedProfile);
+}
+
+impl<F: FnMut(bool, u64, Option<u64>, usize)> RenderProgress for F {
+    fn analyzing(&mut self, samples: u64, estimate: Option<u64>, cuts: usize) {
+        self(false, samples, estimate, cuts);
+    }
+
+    fn analyzed(&mut self, analysis: &Analysis) {
+        self(true, 0, Some(analysis.extent()), analysis.cuts().len());
+    }
+
+    fn rendering(&mut self, samples: u64, analysis: &Analysis, _: &ResolvedProfile) {
+        if samples != 0 {
+            self(
+                true,
+                samples,
+                Some(analysis.extent()),
+                analysis.cuts().len(),
+            );
+        }
+    }
+}
+
 pub fn render(
     path: &Path,
     pinned: &File,
@@ -68,7 +96,7 @@ pub fn render(
     profile: Profile,
     options: AnalyzeOptions,
     cancel: Arc<AtomicBool>,
-    progress: impl FnMut(bool, u64, Option<u64>, usize),
+    progress: impl RenderProgress,
 ) -> Result<Receipt, Error> {
     render_impl::<false>(path, pinned, writer, profile, options, cancel, progress)
 }
@@ -96,7 +124,7 @@ fn render_impl<const SEEK: bool>(
     profile: Profile,
     options: AnalyzeOptions,
     cancel: Arc<AtomicBool>,
-    mut progress: impl FnMut(bool, u64, Option<u64>, usize),
+    mut progress: impl RenderProgress,
 ) -> Result<Receipt, Error> {
     let source = Input::pinned(Some(path.to_owned()), pinned.try_clone()?)?;
     let (report, selection) = scan(
@@ -105,16 +133,14 @@ fn render_impl<const SEEK: bool>(
         &cancel,
         Instant::now(),
         |_| Ok(()),
-        &mut progress,
+        |_, samples, estimate, cuts| progress.analyzing(samples, estimate, cuts),
     )?;
     let index = report
         .video
         .ok_or(Error::Invalid("render requires video"))?;
     let plan = report.analysis.plan();
+    progress.analyzed(&report.analysis);
     let candidates = profile.candidates()?;
-    let total = report.analysis.extent();
-    let cuts = report.analysis.cuts().len();
-    progress(true, 0, Some(total), cuts);
     let mut input = source.demux(cancel.clone())?;
     selection.validate(&input)?;
 
@@ -164,6 +190,7 @@ fn render_impl<const SEEK: bool>(
         &audio.encoder,
         cancel.clone(),
     )?;
+    progress.rendering(0, &report.analysis, &profile);
     let mut trim = Trim::default();
     let mut frames = 0;
     let mut next = video.next_packet()?;
@@ -194,7 +221,7 @@ fn render_impl<const SEEK: bool>(
                 audio.push(pcm, &mut schedule)
             })?;
             if trim.position >= next_update {
-                progress(true, trim.position, Some(total), cuts);
+                progress.rendering(trim.position, &report.analysis, &profile);
                 next_update = trim.position + 4800;
             }
             Ok(())

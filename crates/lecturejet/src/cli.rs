@@ -19,6 +19,7 @@ pub struct Job {
     pub command: Command,
     pub json: bool,
     pub progress: Progress,
+    pub terminal_text: bool,
 }
 
 #[derive(Debug)]
@@ -69,8 +70,8 @@ pub enum Container {
 #[serde(rename_all = "lowercase")]
 pub enum Codec {
     Auto,
-    H264,
     Hevc,
+    H264,
     Vp8,
     Vp9,
 }
@@ -314,6 +315,7 @@ fn parse_from(
         command,
         json,
         progress,
+        terminal_text: terminal && !json,
     }))
 }
 

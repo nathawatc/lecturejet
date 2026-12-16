@@ -29,7 +29,7 @@ pub fn available_encoders() -> Vec<&'static str> {
 }
 mod render;
 mod video;
-pub use render::{Receipt, render};
+pub use render::{Receipt, RenderProgress, render};
 
 use ffmpeg_next as ff;
 use input::Input;
@@ -139,6 +139,16 @@ fn scan(
     } = options;
     let mut input = source.demux(cancel.clone())?;
     let selection = Selection::probe(&input, audio_index)?;
+    // An advisory progress hint only. Decoding and the edit plan use observed samples.
+    let estimate = input.stream(selection.audio_index()).and_then(|audio| {
+        let ff::Rational(num, den) = audio.time_base();
+        let ticks = lecturejet_core::TimeBase::new(num as u32, den as u32)?;
+        let clock = lecturejet_core::TimeBase::new(1, lecturejet_core::RATE)?;
+        let samples = u64::try_from(ticks.rescale_floor(audio.duration(), clock)?).ok()?;
+        (1..=lecturejet_core::MAX_SOURCE_SAMPLES)
+            .contains(&samples)
+            .then_some(samples)
+    });
     let mut detector = Detector::new(policy);
     let mut next_update = 0;
     let mut cost = Duration::ZERO;
@@ -161,7 +171,7 @@ fn scan(
             cost += t.elapsed();
             let (samples, cuts) = detector.progress();
             if samples >= next_update {
-                progress(false, samples, None, cuts);
+                progress(false, samples, estimate, cuts);
                 next_update = samples + 4800;
             }
             Ok(())

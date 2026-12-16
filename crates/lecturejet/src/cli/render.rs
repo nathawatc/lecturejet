@@ -28,11 +28,13 @@ impl Choice {
     }
 }
 
-fn pick<T: ValueEnum + Copy + PartialEq>(
+fn pick<T: Copy + PartialEq>(
     choices: &mut Vec<Choice>,
     field: impl Fn(&Choice) -> T,
     prompt: bool,
+    show: bool,
     label: &str,
+    describe: impl Fn(T) -> String,
 ) -> Result<T, Error> {
     let mut values = Vec::new();
     for value in choices.iter().map(&field) {
@@ -40,8 +42,11 @@ fn pick<T: ValueEnum + Copy + PartialEq>(
             values.push(value);
         }
     }
-    let value = if prompt && values.len() > 1 {
-        wizard::choose(label, &values)?
+    let value = if show {
+        if !prompt {
+            values.truncate(1);
+        }
+        wizard::choose(label, &values, describe)?
     } else {
         values[0]
     };
@@ -57,7 +62,7 @@ impl RenderArgs {
         let mut container = self.container.or(cfg.container);
         let codec = self.video_codec.or(cfg.video_codec);
         let hardware = self.hardware.or(cfg.hardware);
-        let hevc_tag = self.hevc_tag.or(cfg.hevc_tag);
+        let mut hevc_tag = self.hevc_tag.or(cfg.hevc_tag);
         let mut vaapi_device = self.vaapi_device.or_else(|| cfg.vaapi_device.clone());
         let output = if self.in_place {
             Some(self.input.clone())
@@ -113,22 +118,86 @@ impl RenderArgs {
                 "incompatible container, video-codec, hardware, vaapi-device or hevc-tag (tags require MP4 HEVC)",
             ));
         }
-        let container = pick(&mut choices, |c| c.container, prompt, "Container")?;
-        let video_codec = pick(&mut choices, |c| c.codec, prompt, "Video codec")?;
+        let show = terminal && !json;
+        if show {
+            eprintln!(
+                "{}",
+                dialoguer::console::style("Encoding plan")
+                    .for_stderr()
+                    .bold()
+            );
+        }
+        let container = pick(
+            &mut choices,
+            |c| c.container,
+            prompt,
+            show,
+            "Container",
+            wizard::name,
+        )?;
+        let video_codec = pick(
+            &mut choices,
+            |c| c.codec,
+            prompt,
+            show,
+            "Video codec",
+            |v| wizard::codec(v, container, hardware),
+        )?;
+        if show && container == Container::Mp4 && video_codec == Codec::Hevc {
+            let tags = [HevcTag::Hev1, HevcTag::Hvc1];
+            if prompt && hevc_tag.is_none() {
+                hevc_tag = Some(wizard::choose("HEVC tag", &tags, wizard::name)?);
+            } else {
+                wizard::resolved("HEVC tag", &wizard::name(hevc_tag.unwrap_or(HevcTag::Hev1)));
+            }
+        }
+        let devices = if show
+            && container != Container::Webm
+            && hardware != Some(Hardware::Off)
+            && vaapi_device.is_none()
+        {
+            lecturejet_media::devices()
+        } else {
+            Vec::new()
+        };
         let hardware = pick(
             &mut choices,
             |c| c.hardware,
             prompt,
-            "Hardware acceleration",
+            show,
+            "Hardware",
+            |h| {
+                if container == Container::Webm {
+                    "off (WebM software)".into()
+                } else {
+                    wizard::hardware(h, vaapi_device.as_deref(), &devices)
+                }
+            },
         )?;
-        if prompt
-            && container != Container::Webm
-            && hardware != Hardware::Off
-            && vaapi_device.is_none()
-        {
-            vaapi_device = wizard::device()?;
+        if prompt && hardware != Hardware::Off && devices.len() > 1 {
+            // Do not pin automatic selection just because a single device is visible.
+            vaapi_device = Some(wizard::device(&devices)?);
         }
+        let noise_prompt = prompt && self.analysis.rnnoise.or(cfg.rnnoise).is_none();
         let analysis = self.analysis.resolve(&cfg, policy, prompt)?;
+        if show {
+            if !noise_prompt {
+                wizard::resolved(
+                    "RNNoise denoising",
+                    if analysis.rnnoise { "On" } else { "Off" },
+                );
+            }
+            let audio = if container == Container::Webm {
+                "Opus 64"
+            } else {
+                "AAC 96"
+            };
+            let stream = analysis
+                .audio_stream
+                .map(|i| format!("stream {i} → "))
+                .unwrap_or_default();
+            wizard::resolved("Audio", &format!("{stream}{audio} kb/s • 48 kHz mono"));
+        }
         if prompt && self.in_place {
             wizard::confirm_replace()?;
         }

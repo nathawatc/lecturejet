@@ -1,6 +1,6 @@
 use crate::{
     cli::{self, Command, ErrorKind, Job},
-    progress::Display,
+    progress::{Display, analysis_summary},
     publication::{self, Mode, Outcome, Stage},
 };
 use lecturejet_media as media;
@@ -70,8 +70,7 @@ fn profile(args: &cli::Render) -> media::Profile {
 }
 
 pub fn run(job: Job, cancel: Arc<AtomicBool>) -> Result<ExitCode, Failure> {
-    let mut display = Display::new(job.progress, job.json);
-    let update = |render, samples, total, cuts| display.update(render, samples, total, cuts);
+    let mut display = Display::new(job.progress, job.json, job.terminal_text);
     let started = Instant::now();
     if cancel.load(Ordering::Relaxed) {
         return Err(media::Error::Cancelled.into());
@@ -127,7 +126,13 @@ pub fn run(job: Job, cancel: Arc<AtomicBool>) -> Result<ExitCode, Failure> {
             analysis,
             dump_cuts,
         } => {
-            let r = media::analyze_options(&input, analysis.into(), cancel, |_| Ok(()), update)?;
+            let r = media::analyze_options(
+                &input,
+                analysis.into(),
+                cancel,
+                |_| Ok(()),
+                |_, samples, total, cuts| display.analyze(samples, total, cuts),
+            )?;
             display.finish();
             let elapsed = started.elapsed();
             let a = r.analysis;
@@ -145,6 +150,8 @@ pub fn run(job: Job, cancel: Arc<AtomicBool>) -> Result<ExitCode, Failure> {
                     report["intervals"] = json!(a.cuts());
                 }
                 println!("{report}");
+            } else if job.terminal_text {
+                println!("{}", analysis_summary(&a));
             } else {
                 println!(
                     "samples={} kept={kept} removed={} cuts={} stream={} decoder={} extent={} origin_pts={} time_base={}/{} rnnoise={model} probe_us={} decode_us={} detector_us={} wall_us={} seconds={seconds:.6} realtime={realtime:.2}",
@@ -162,10 +169,10 @@ pub fn run(job: Job, cancel: Arc<AtomicBool>) -> Result<ExitCode, Failure> {
                     r.detector.as_micros(),
                     elapsed.as_micros()
                 );
-                if dump_cuts {
-                    for cut in a.cuts() {
-                        println!("cut {} {}", cut.start, cut.end);
-                    }
+            }
+            if dump_cuts && !job.json {
+                for cut in a.cuts() {
+                    println!("cut {} {}", cut.start, cut.end);
                 }
             }
         }
@@ -185,7 +192,7 @@ pub fn run(job: Job, cancel: Arc<AtomicBool>) -> Result<ExitCode, Failure> {
                 profile(&args),
                 args.analysis.into(),
                 cancel.clone(),
-                update,
+                &mut display,
             )?;
             display.finish();
             let outcome = stage.seal(r.identity)?.publish(&cancel)?;
@@ -208,17 +215,36 @@ pub fn run(job: Job, cancel: Arc<AtomicBool>) -> Result<ExitCode, Failure> {
                     json!({"schema_version":1,"exit_code":code,"output":args.output.to_string_lossy(),"warning":warning,"video":p.video,"audio":p.audio,"container":p.format,"hevc_tag":p.tag.map(media::HevcTag::name),"device":p.device,"hardware":hardware,"frames":r.frames,"samples":r.samples,"cuts":cuts,"bytes":r.identity.2,"wall_us":started.elapsed().as_micros()})
                 );
             } else {
-                println!(
-                    "video={} audio={} hardware={hardware} device={} frames={} samples={} cuts={cuts} output={}",
-                    p.video,
-                    p.audio,
-                    p.device
+                if job.terminal_text {
+                    let device = p
+                        .device
                         .as_ref()
-                        .map_or_else(|| "none".to_string(), |p| p.display().to_string()),
-                    r.frames,
-                    r.samples,
-                    args.output.display()
-                );
+                        .map(|d| format!(" on {}", d.display()))
+                        .unwrap_or_default();
+                    let tag = p
+                        .tag
+                        .map(|t| format!(" / {}", t.name()))
+                        .unwrap_or_default();
+                    println!(
+                        "{} {} ({}{tag}, {hardware}{device} • {:.2} s)",
+                        dialoguer::console::style("Published").green().bold(),
+                        args.output.display(),
+                        p.video,
+                        started.elapsed().as_secs_f64()
+                    );
+                } else {
+                    println!(
+                        "video={} audio={} hardware={hardware} device={} frames={} samples={} cuts={cuts} output={}",
+                        p.video,
+                        p.audio,
+                        p.device
+                            .as_ref()
+                            .map_or_else(|| "none".to_string(), |p| p.display().to_string()),
+                        r.frames,
+                        r.samples,
+                        args.output.display()
+                    );
+                }
                 if let Some(msg) = warning {
                     eprintln!("{msg}");
                 }
