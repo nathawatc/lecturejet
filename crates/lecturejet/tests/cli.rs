@@ -1,0 +1,161 @@
+use serde_json::Value;
+use std::{
+    fs,
+    path::Path,
+    process::{Command, Output, Stdio},
+};
+use tempfile::tempdir;
+
+fn run(dir: &Path, args: &[&str], code: i32) -> Output {
+    let output = Command::new(env!("CARGO_BIN_EXE_lecturejet"))
+        .current_dir(dir)
+        .stdin(Stdio::piped())
+        .args(args)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(code), "{args:?}: {output:?}");
+    output
+}
+
+fn json(bytes: &[u8]) -> Value {
+    let value: Value = serde_json::from_slice(bytes)
+        .unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(bytes)));
+    assert_eq!(value["schema_version"], 1, "{value}");
+    value
+}
+
+fn fixture(dir: &Path) {
+    // A 600 ms pause between two 200 ms tones, exactly 48,000 mono samples.
+    let output = Command::new("ffmpeg")
+        .current_dir(dir)
+        .args([
+            "-nostdin",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "aevalsrc=if(between(n\\,9600\\,38399)\\,0\\,0.5*sin(2*PI*440*t)):s=48000:d=1",
+            "-c:a",
+            "pcm_s16le",
+            "lecture.wav",
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+}
+
+#[test]
+fn help_version_and_completions_bypass_missing_config() {
+    let dir = tempdir().unwrap();
+    for (args, expected) in [
+        (&["--help"][..], "analyze"),
+        (&["render", "--help"], "--video-codec"),
+        (&["analyze", "--help"], "--dump-cuts"),
+        (&["--version"], "lecturejet"),
+        (&["completions", "bash"], "lecturejet"),
+    ] {
+        let mut command = vec!["--config", "missing.toml"];
+        command.extend_from_slice(args);
+        let output = run(dir.path(), &command, 0);
+        assert!(output.stderr.is_empty(), "{output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stdout).contains(expected),
+            "{output:?}"
+        );
+    }
+}
+
+#[test]
+fn analyze_json_respects_config_and_explicit_overrides() {
+    let dir = tempdir().unwrap();
+    fixture(dir.path());
+    fs::write(
+        dir.path().join("options.toml"),
+        "version = 1\njson = true\nmin-silence = 700\n",
+    )
+    .unwrap();
+    for (extra, expected_cuts) in [(&[][..], 0), (&["--min-silence", "450"], 1)] {
+        let mut args = vec!["analyze", "lecture.wav", "--config", "options.toml"];
+        args.extend_from_slice(extra);
+        let output = run(dir.path(), &args, 0);
+        assert!(output.stderr.is_empty(), "{output:?}");
+        let report = json(&output.stdout);
+        assert_eq!(report["samples"], 48_000);
+        assert_eq!(report["cuts"], expected_cuts);
+    }
+}
+
+#[test]
+fn json_errors_are_single_stderr_documents() {
+    let dir = tempdir().unwrap();
+    fs::write(dir.path().join("bad.toml"), "version=1\nunknown=true\n").unwrap();
+    for (args, code) in [
+        (&["--json", "analyze", "missing.wav", "--unknown"][..], 2),
+        (&["doctor", "--json", "--config", "bad.toml"], 2),
+        (&["render", "missing.mp4", "--interactive", "--json"], 2),
+        (&["analyze", "missing.wav", "--json"], 1),
+    ] {
+        let output = run(dir.path(), args, code);
+        assert!(output.stdout.is_empty(), "{output:?}");
+        let error = json(&output.stderr);
+        assert!(error.get("error").is_some_and(|e| !e.is_null()), "{error}");
+    }
+}
+
+#[test]
+fn piped_render_skips_wizard_unless_explicitly_requested() {
+    let dir = tempdir().unwrap();
+    let output = run(
+        dir.path(),
+        &["render", "missing.mp4", "--hardware", "off"],
+        1,
+    );
+    assert!(output.stdout.is_empty());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !stderr.contains("Container:") && !stderr.contains("\x1b["),
+        "{stderr}"
+    );
+    let output = run(dir.path(), &["render", "missing.mp4", "--interactive"], 2);
+    assert!(output.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("--interactive"));
+}
+
+#[test]
+fn piped_analysis_keeps_gate0_text_separate_from_progress() {
+    let dir = tempdir().unwrap();
+    fixture(dir.path());
+    for mode in ["auto", "plain", "off"] {
+        let output = run(
+            dir.path(),
+            &["analyze", "lecture.wav", "--dump-cuts", "--progress", mode],
+            0,
+        );
+        let text = std::str::from_utf8(&output.stdout).unwrap();
+        let mut lines = text.lines();
+        let summary = lines.next().unwrap();
+        assert!(
+            summary.split_whitespace().all(|field| field.contains('=')),
+            "{summary}"
+        );
+        assert!(
+            summary
+                .split_whitespace()
+                .any(|field| field == "samples=48000")
+        );
+        assert!(summary.split_whitespace().any(|field| field == "cuts=1"));
+        assert_eq!(lines.next(), Some("cut 16800 31200"));
+        assert_eq!(lines.next(), None);
+        if mode == "plain" {
+            let stderr = String::from_utf8(output.stderr).unwrap();
+            assert!(
+                stderr.contains("analyze") && stderr.contains("cuts="),
+                "{stderr}"
+            );
+            assert!(!stderr.contains(['\x1b', '%']), "{stderr}");
+        } else {
+            assert!(output.stderr.is_empty(), "{output:?}");
+        }
+    }
+}

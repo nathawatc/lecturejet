@@ -13,7 +13,7 @@ fn success(output: Output) -> Vec<u8> {
 fn render(input: &Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_lecturejet"))
         .current_dir(input.parent().unwrap())
-        .arg("render")
+        .args(["render", "--hardware", "off"])
         .arg(input)
         .args(args)
         .output()

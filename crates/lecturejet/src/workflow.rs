@@ -1,117 +1,230 @@
-use crate::publication::{self, Mode, Outcome, Stage};
-use lecturejet_media::Profile;
+use crate::{
+    cli::{self, Command, ErrorKind, Job},
+    progress::Display,
+    publication::{self, Mode, Outcome, Stage},
+};
+use lecturejet_media as media;
+use serde_json::json;
 use std::{
-    path::PathBuf,
     process::ExitCode,
-    sync::{Arc, atomic::AtomicBool},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Instant,
 };
 
-#[derive(clap::Args)]
-pub struct Render {
-    input: PathBuf,
-    #[arg(conflicts_with = "in_place")]
-    output: Option<PathBuf>,
-    #[arg(long, conflicts_with = "in_place")]
-    force: bool,
-    #[arg(long)]
-    in_place: bool,
-    #[arg(long)]
-    audio_stream: Option<usize>,
-    #[arg(long)]
-    rnnoise: bool,
-    #[arg(long)]
-    video_codec: Option<Codec>,
-}
-
-#[derive(clap::ValueEnum, Clone, Copy)]
-enum Codec {
-    H264,
-    Vp8,
-    Vp9,
-}
-
 #[derive(thiserror::Error, Debug)]
-enum Failure {
+pub enum Failure {
     #[error(transparent)]
     Publication(#[from] publication::Error),
     #[error(transparent)]
-    Media(#[from] lecturejet_media::Error),
-    #[error("incompatible output suffix or video codec")]
-    Usage,
+    Media(#[from] media::Error),
 }
 
-fn run(args: Render, cancel: Arc<AtomicBool>) -> Result<Outcome, Failure> {
-    let mode = if args.in_place {
-        Mode::InPlace
-    } else if args.force {
-        Mode::Force
-    } else {
-        Mode::NoReplace
-    };
-    let output = if args.in_place {
-        args.input.clone()
-    } else if let Some(path) = args.output {
-        path
-    } else {
-        let mut name = args.input.file_stem().ok_or(Failure::Usage)?.to_os_string();
-        name.push(
-            if matches!(args.video_codec, Some(Codec::Vp8 | Codec::Vp9)) {
-                ".out.webm"
-            } else {
-                ".out.mp4"
-            },
-        );
-        args.input.with_file_name(name)
-    };
-    let extension = output
-        .extension()
-        .and_then(|s| s.to_str())
-        .ok_or(Failure::Usage)?
-        .to_ascii_lowercase();
-    let profile = match (extension.as_str(), args.video_codec) {
-        ("mp4", None | Some(Codec::H264)) => Profile::Mp4,
-        ("mkv", None | Some(Codec::H264)) => Profile::Matroska,
-        ("webm", None | Some(Codec::Vp8)) => Profile::Vp8,
-        ("webm", Some(Codec::Vp9)) => Profile::Vp9,
-        _ => return Err(Failure::Usage),
-    };
-    let stage = Stage::prepare(&args.input, &output, mode)?;
-    let receipt = lecturejet_media::render(
-        &args.input,
-        stage.input(),
-        stage.writer()?,
-        profile,
-        args.audio_stream,
-        args.rnnoise,
-        cancel.clone(),
-    )?;
-    let outcome = stage.seal(receipt.identity)?.publish(&cancel)?;
-    let (_, video, audio) = profile.names();
-    println!(
-        "output={} video={video} audio={audio} frames={} samples={} cuts={}",
-        output.display(),
-        receipt.frames,
-        receipt.samples,
-        receipt.report.analysis.cuts().len()
-    );
-    Ok(outcome)
-}
-
-pub fn render(args: Render, cancel: Arc<AtomicBool>) -> ExitCode {
-    match run(args, cancel) {
-        Ok(Outcome::Durable) => ExitCode::SUCCESS,
-        Ok(Outcome::VisibleWarning(message)) => {
-            eprintln!("{message}");
-            ExitCode::from(3)
-        }
-        Err(e) => {
-            eprintln!("{e}");
-            match e {
-                Failure::Publication(publication::Error::Cancelled)
-                | Failure::Media(lecturejet_media::Error::Cancelled) => ExitCode::from(130),
-                Failure::Usage => ExitCode::from(2),
-                _ => ExitCode::FAILURE,
-            }
+impl Failure {
+    pub fn kind(&self) -> ErrorKind {
+        match self {
+            Failure::Publication(publication::Error::Cancelled)
+            | Failure::Media(media::Error::Cancelled) => ErrorKind::Cancelled,
+            _ => ErrorKind::Workflow,
         }
     }
+}
+
+impl From<cli::Analysis> for media::AnalyzeOptions {
+    fn from(args: cli::Analysis) -> Self {
+        Self {
+            stream: args.audio_stream,
+            rnnoise: args.rnnoise,
+            policy: args.policy,
+        }
+    }
+}
+
+fn profile(args: &cli::Render) -> media::Profile {
+    media::Profile {
+        container: match args.container {
+            cli::Container::Mp4 => media::Container::Mp4,
+            cli::Container::Mkv => media::Container::Mkv,
+            cli::Container::Webm => media::Container::Webm,
+        },
+        codec: match args.video_codec {
+            cli::Codec::Auto => media::Codec::Auto,
+            cli::Codec::H264 => media::Codec::H264,
+            cli::Codec::Hevc => media::Codec::Hevc,
+            cli::Codec::Vp8 => media::Codec::Vp8,
+            cli::Codec::Vp9 => media::Codec::Vp9,
+        },
+        hardware: match args.hardware {
+            cli::Hardware::Prefer => media::Hardware::Prefer,
+            cli::Hardware::Require => media::Hardware::Require,
+            cli::Hardware::Off => media::Hardware::Off,
+        },
+        tag: args.hevc_tag.map(|t| match t {
+            cli::HevcTag::Hev1 => media::HevcTag::Hev1,
+            cli::HevcTag::Hvc1 => media::HevcTag::Hvc1,
+        }),
+        device: args.vaapi_device.clone(),
+    }
+}
+
+pub fn run(job: Job, cancel: Arc<AtomicBool>) -> Result<ExitCode, Failure> {
+    let mut display = Display::new(job.progress, job.json);
+    let update = |render, samples, total, cuts| display.update(render, samples, total, cuts);
+    let started = Instant::now();
+    if cancel.load(Ordering::Relaxed) {
+        return Err(media::Error::Cancelled.into());
+    }
+    match job.command {
+        Command::Doctor => {
+            let version = media::ffmpeg_version();
+            let encoders = media::available_encoders();
+            let nodes = media::devices();
+            if job.json {
+                println!(
+                    "{}",
+                    json!({"schema_version":1,"ffmpeg":version,"encoders":encoders,"vaapi_devices":nodes,"rnnoise":"nnnoiseless-0.5.2"})
+                );
+            } else {
+                println!(
+                    "FFmpeg {version}\nEncoders: {}\nVAAPI contexts: {}\nRNNoise: nnnoiseless 0.5.2",
+                    encoders.join(", "),
+                    nodes.len()
+                );
+                for node in nodes {
+                    println!("  {}", node.display());
+                }
+            }
+        }
+        Command::Probe {
+            input,
+            audio_stream,
+        } => {
+            let info = media::inspect(&input, audio_stream, cancel)?;
+            if job.json {
+                println!(
+                    "{}",
+                    json!({"schema_version":1,"ffmpeg":media::ffmpeg_version(),"format":info.format,"audio_stream":info.audio,"id":info.id,"time_base":info.time_base,"rate":info.rate,"audio_decoder":info.audio_decoder,"video_stream":info.video,"video_decoder":info.video_decoder})
+                );
+            } else {
+                println!(
+                    "format={} audio={} decoder={} rate={} time_base={}/{} video={} video_decoder={}",
+                    info.format,
+                    info.audio,
+                    info.audio_decoder,
+                    info.rate,
+                    info.time_base.0,
+                    info.time_base.1,
+                    info.video
+                        .map_or_else(|| "none".to_owned(), |v| v.to_string()),
+                    info.video_decoder.as_deref().unwrap_or("none")
+                );
+            }
+        }
+        Command::Analyze {
+            input,
+            analysis,
+            dump_cuts,
+        } => {
+            let r = media::analyze_options(&input, analysis.into(), cancel, |_| Ok(()), update)?;
+            display.finish();
+            let elapsed = started.elapsed();
+            let a = r.analysis;
+            let seconds = a.samples() as f64 / f64::from(lecturejet_core::RATE);
+            let realtime = seconds / elapsed.as_secs_f64();
+            let model = if r.rnnoise {
+                "nnnoiseless-0.5.2"
+            } else {
+                "off"
+            };
+            let kept = a.samples() - a.removed();
+            if job.json {
+                let mut report = json!({"schema_version":1,"samples":a.samples(),"kept":kept,"removed":a.removed(),"cuts":a.cuts().len(),"stream":r.stream,"decoder":r.decoder,"extent":a.extent(),"origin_pts":r.origin_pts,"time_base":r.time_base,"rnnoise":model,"seconds":seconds,"wall_us":elapsed.as_micros(),"realtime":realtime,"probe_us":r.probe.as_micros(),"decode_us":r.decode.as_micros(),"detector_us":r.detector.as_micros()});
+                if dump_cuts {
+                    report["intervals"] = json!(a.cuts());
+                }
+                println!("{report}");
+            } else {
+                println!(
+                    "samples={} kept={kept} removed={} cuts={} stream={} decoder={} extent={} origin_pts={} time_base={}/{} rnnoise={model} probe_us={} decode_us={} detector_us={} wall_us={} seconds={seconds:.6} realtime={realtime:.2}",
+                    a.samples(),
+                    a.removed(),
+                    a.cuts().len(),
+                    r.stream,
+                    r.decoder,
+                    a.extent(),
+                    r.origin_pts,
+                    r.time_base.0,
+                    r.time_base.1,
+                    r.probe.as_micros(),
+                    r.decode.as_micros(),
+                    r.detector.as_micros(),
+                    elapsed.as_micros()
+                );
+                if dump_cuts {
+                    for cut in a.cuts() {
+                        println!("cut {} {}", cut.start, cut.end);
+                    }
+                }
+            }
+        }
+        Command::Render(args) => {
+            let mode = if args.in_place {
+                Mode::InPlace
+            } else if args.force {
+                Mode::Force
+            } else {
+                Mode::NoReplace
+            };
+            let stage = Stage::prepare(&args.input, &args.output, mode)?;
+            let r = media::render(
+                &args.input,
+                stage.input(),
+                stage.writer()?,
+                profile(&args),
+                args.analysis.into(),
+                cancel.clone(),
+                update,
+            )?;
+            display.finish();
+            let outcome = stage.seal(r.identity)?.publish(&cancel)?;
+            let (code, warning) = match outcome {
+                Outcome::Durable => (0, None),
+                Outcome::VisibleWarning(msg) => (3, Some(msg)),
+            };
+            let p = r.profile;
+            let hardware = if r.resident {
+                "resident"
+            } else if p.device.is_some() {
+                "upload"
+            } else {
+                "software"
+            };
+            let cuts = r.report.analysis.cuts().len();
+            if job.json {
+                println!(
+                    "{}",
+                    json!({"schema_version":1,"exit_code":code,"output":args.output.to_string_lossy(),"warning":warning,"video":p.video,"audio":p.audio,"container":p.format,"hevc_tag":p.tag.map(media::HevcTag::name),"device":p.device,"hardware":hardware,"frames":r.frames,"samples":r.samples,"cuts":cuts,"bytes":r.identity.2,"wall_us":started.elapsed().as_micros()})
+                );
+            } else {
+                println!(
+                    "video={} audio={} hardware={hardware} device={} frames={} samples={} cuts={cuts} output={}",
+                    p.video,
+                    p.audio,
+                    p.device
+                        .as_ref()
+                        .map_or_else(|| "none".to_string(), |p| p.display().to_string()),
+                    r.frames,
+                    r.samples,
+                    args.output.display()
+                );
+                if let Some(msg) = warning {
+                    eprintln!("{msg}");
+                }
+            }
+            return Ok(ExitCode::from(code));
+        }
+    }
+    Ok(ExitCode::SUCCESS)
 }
