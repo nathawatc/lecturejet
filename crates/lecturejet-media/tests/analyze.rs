@@ -66,6 +66,17 @@ fn unobserved_time_is_not_quiet_pcm() {
         ],
     );
     let report = analyze(&path, None, Default::default()).unwrap();
+    let mut filtered = Vec::new();
+    let cleaned =
+        lecturejet_media::analyze_with_pcm(&path, None, true, Default::default(), |pcm| {
+            filtered.extend_from_slice(pcm);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(cleaned.analysis.extent(), 144_000);
+    assert_eq!(filtered.len(), 96_000);
+    // The two one-second sine segments are identical. A gap resets model state.
+    assert_eq!(&filtered[..48_000], &filtered[48_000..]);
     assert_eq!(report.analysis.extent(), 144_000);
     assert_eq!(report.analysis.samples(), 96_000);
     assert_eq!(report.analysis.removed(), 0);

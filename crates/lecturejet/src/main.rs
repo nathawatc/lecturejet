@@ -27,6 +27,9 @@ enum Command {
         audio_stream: Option<usize>,
         #[arg(long)]
         dump_cuts: bool,
+        /// Use the built-in nnnoiseless 0.5.2 model (speech review pending).
+        #[arg(long)]
+        rnnoise: bool,
     },
 }
 
@@ -35,6 +38,7 @@ fn main() -> ExitCode {
         input,
         audio_stream,
         dump_cuts,
+        rnnoise,
     } = Args::parse().command;
     let cancel = Arc::new(AtomicBool::new(false));
     for signal in [SIGINT, SIGTERM] {
@@ -44,20 +48,22 @@ fn main() -> ExitCode {
         }
     }
     let start = Instant::now();
-    let report = match lecturejet_media::analyze(&input, audio_stream, cancel) {
-        Ok(report) => report,
-        Err(lecturejet_media::Error::Cancelled) => return ExitCode::from(130),
-        Err(error) => {
-            eprintln!("{}: {error}", input.display());
-            return ExitCode::FAILURE;
-        }
-    };
+    let report =
+        match lecturejet_media::analyze_with_pcm(&input, audio_stream, rnnoise, cancel, |_| Ok(()))
+        {
+            Ok(report) => report,
+            Err(lecturejet_media::Error::Cancelled) => return ExitCode::from(130),
+            Err(error) => {
+                eprintln!("{}: {error}", input.display());
+                return ExitCode::FAILURE;
+            }
+        };
     let elapsed = start.elapsed();
     let a = report.analysis;
     let seconds = a.samples() as f64 / f64::from(RATE);
     let removed = a.removed();
     println!(
-        "samples={} kept={} removed={removed} cuts={} stream={} decoder={} extent={} origin_pts={} time_base={}/{} rnnoise=off probe_us={} decode_us={} detector_us={} wall_us={} seconds={seconds:.6} realtime={:.2}",
+        "samples={} kept={} removed={removed} cuts={} stream={} decoder={} extent={} origin_pts={} time_base={}/{} rnnoise={} probe_us={} decode_us={} detector_us={} wall_us={} seconds={seconds:.6} realtime={:.2}",
         a.samples(),
         a.samples() - removed,
         a.cuts().len(),
@@ -67,6 +73,11 @@ fn main() -> ExitCode {
         report.origin_pts,
         report.time_base.0,
         report.time_base.1,
+        if report.rnnoise {
+            "nnnoiseless-0.5.2"
+        } else {
+            "off"
+        },
         report.probe.as_micros(),
         report.decode.as_micros(),
         report.detector.as_micros(),

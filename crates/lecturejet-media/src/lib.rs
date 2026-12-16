@@ -1,4 +1,5 @@
 mod audio;
+mod denoise;
 mod input;
 #[allow(unsafe_code)]
 mod native;
@@ -37,6 +38,7 @@ pub struct Report {
     pub stream: usize,
     pub video: Option<usize>,
     pub decoder: String,
+    pub rnnoise: bool,
     pub origin_pts: i64,
     pub time_base: (i32, i32),
     pub probe: Duration,
@@ -48,6 +50,18 @@ pub fn analyze(
     path: &Path,
     audio_index: Option<usize>,
     cancel: Arc<AtomicBool>,
+) -> Result<Report, Error> {
+    analyze_with_pcm(path, audio_index, false, cancel, |_| Ok(()))
+}
+
+/// Observe the normalized source before cuts. Gap positions belong to the
+/// returned plan, not fabricated PCM. The slice is valid only in the callback.
+pub fn analyze_with_pcm(
+    path: &Path,
+    audio_index: Option<usize>,
+    rnnoise: bool,
+    cancel: Arc<AtomicBool>,
+    mut observe: impl FnMut(&[f32]) -> std::io::Result<()>,
 ) -> Result<Report, Error> {
     let start = Instant::now();
     if cancel.load(Ordering::Relaxed) {
@@ -77,26 +91,40 @@ pub fn analyze(
     let probe = start.elapsed();
     let mut detector = Detector::default();
     let mut cost = Duration::ZERO;
+    let mut filter = rnnoise.then(denoise::Denoiser::new);
+    let mut emit = |chunk: audio::Chunk<'_>| -> Result<(), Error> {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(Error::Cancelled);
+        }
+        let t = Instant::now();
+        match chunk {
+            audio::Chunk::Samples(samples) => {
+                detector.consume(samples)?;
+                observe(samples)?;
+            }
+            audio::Chunk::Boundary(next) => detector.discontinuity(next)?,
+        }
+        cost += t.elapsed();
+        Ok(())
+    };
     let result = audio::decode(
         &mut input,
         stream,
         time_base,
         &mut audio,
         &cancel,
-        |chunk| {
-            let t = Instant::now();
-            match chunk {
-                audio::Chunk::Samples(samples) => detector.consume(samples)?,
-                audio::Chunk::Boundary(next) => detector.discontinuity(next)?,
-            }
-            cost += t.elapsed();
-            Ok(())
+        |chunk| match &mut filter {
+            Some(filter) => filter.push(chunk, &mut emit),
+            None => emit(chunk),
         },
     );
     if cancel.load(Ordering::Relaxed) {
         return Err(Error::Cancelled);
     }
     let origin_pts = result?;
+    if let Some(mut filter) = filter {
+        filter.drain(&mut emit)?;
+    }
     let decode = start.elapsed() - probe - cost;
     let analysis = detector.finish()?;
     selection.validate(&input)?;
@@ -106,6 +134,7 @@ pub fn analyze(
         stream,
         video: selection.video_index(),
         decoder,
+        rnnoise,
         origin_pts,
         time_base: (time_base.0, time_base.1),
         probe,
