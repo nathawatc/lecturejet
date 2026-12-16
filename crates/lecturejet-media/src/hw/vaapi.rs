@@ -100,9 +100,9 @@ unsafe extern "C" fn vaapi_only(
 
 impl Device {
     pub(crate) fn open(path: &Path) -> Result<Self, Error> {
-        let path = CString::new(path.as_os_str().as_bytes())
+        let name = CString::new(path.as_os_str().as_bytes())
             .map_err(|_| Error::Invalid("invalid VAAPI device path"))?;
-        if path.as_bytes().is_empty() {
+        if name.as_bytes().is_empty() {
             return Err(Error::Invalid("empty VAAPI device path"));
         }
         let mut raw = ptr::null_mut();
@@ -111,10 +111,13 @@ impl Device {
             ffi::av_hwdevice_ctx_create(
                 &mut raw,
                 AV_HWDEVICE_TYPE_VAAPI,
-                path.as_ptr(),
+                name.as_ptr(),
                 ptr::null_mut(),
                 0,
             )
+        })
+        .map_err(|e| {
+            std::io::Error::other(format!("cannot open VAAPI device {}: {e}", path.display()))
         })?;
         Ok(Self {
             buffer: Buffer::owned(raw)?,
