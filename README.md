@@ -94,8 +94,11 @@ Exit codes: `0` success, `1` workflow or media error, `2` usage or configuration
 - CLI renders decode video linearly. Gap seeking is opt-in through the media API only.
 - The older FFmpeg AAC correction rejects complex MP4/MOV edit lists. If delayed MP4 audio
   fails playback verification, try MKV instead.
-- [Analysis benchmarks](benchmarks/gate0.md) and [RNNoise measurements](benchmarks/rnnoise.md)
-  describe specific builds and recordings, not release performance or speech-quality guarantees.
+- [Release measurements and commands](benchmarks/release.md) compare the pinned Go baseline,
+  Rust, and linear versus opt-in seeking. See also the [prototype gate](benchmarks/gate0.md)
+  and [RNNoise listening evidence](benchmarks/rnnoise.md).
+- Frame pools and application queues are bounded. FFmpeg's native container indexes can grow
+  with packet count, especially for conventional MP4; total process RSS is not constant.
 
 ## Licensing
 
