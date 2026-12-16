@@ -24,6 +24,7 @@ pub(crate) struct Mux {
     cancel: Arc<AtomicBool>,
     failed: bool,
     mp4_priming: Option<i64>,
+    matroska_frame_size: Option<u32>,
 }
 
 impl Mux {
@@ -55,10 +56,19 @@ impl Mux {
         if let Some(tag) = profile.tag {
             native::set_tag(&mut output, video_index, tag)?;
         }
-        let header = output.write_header();
+        // The millisecond default in older movenc rounds partial audio tails.
+        let mut options = ff::Dictionary::new();
+        if format == "mp4" {
+            options.set("movie_timescale", "720000");
+        }
+        let header = output
+            .write_header_with(options)
+            .map(|unused| unused.iter().next().is_none());
         check_cancel(&cancel)?;
         native::check_io(&mut output, false)?;
-        header?;
+        if !header? {
+            return Err(Error::Invalid("MP4 muxer rejected movie timescale"));
+        }
         let lane = |index, encoder| -> Result<Lane, Error> {
             let stream = output
                 .stream(index)
@@ -77,6 +87,7 @@ impl Mux {
             cancel,
             failed: false,
             mp4_priming: (format == "mp4").then(|| native::priming(audio)),
+            matroska_frame_size: (format == "matroska").then(|| audio.frame_size()),
         })
     }
 
@@ -89,6 +100,9 @@ impl Mux {
             return Err(ff::Error::InvalidData.into());
         }
         let lane = if video { &self.video } else { &self.audio };
+        if !video && let Some(size) = self.matroska_frame_size {
+            native::preserve_tail(&mut packet, size)?;
+        }
         packet.set_stream(lane.index);
         if !video && let Some(padding) = self.mp4_priming.take() {
             let pts = packet.pts().ok_or(Error::Invalid("missing audio PTS"))?;
@@ -168,6 +182,32 @@ mod native {
         unsafe {
             (*(*stream.as_mut_ptr()).codecpar).codec_tag = u32::from_le_bytes(value);
         }
+        Ok(())
+    }
+
+    // Matroska's fixed-frame AAC profile needs DiscardPadding. Older encoders
+    // report a short final duration in samples but omit the packet side data.
+    pub(super) fn preserve_tail(packet: &mut ff::Packet, size: u32) -> Result<(), Error> {
+        let duration = packet.duration();
+        if !(1..i64::from(size)).contains(&duration) {
+            return Ok(());
+        }
+        let skip = ff::packet::side_data::Type::SkipSamples;
+        if packet.side_data().any(|side| side.kind() == skip) {
+            return Ok(());
+        }
+        let mut data = [0_u8; 10];
+        data[4..8].copy_from_slice(&(size - duration as u32).to_le_bytes());
+        // The packet owns the new side data; initialize all ten bytes before muxing.
+        let dst =
+            unsafe { ffi::av_packet_new_side_data(packet.as_mut_ptr(), skip.into(), data.len()) };
+        if dst.is_null() {
+            return Err(ff::Error::Other {
+                errno: ff::error::ENOMEM,
+            }
+            .into());
+        }
+        unsafe { dst.copy_from_nonoverlapping(data.as_ptr(), data.len()) };
         Ok(())
     }
 

@@ -66,7 +66,7 @@ pub fn convert<'a>(
     let count = frame.map_or(0, |f| f.samples() as i32);
     // The live decoder frame owns all input planes for this synchronous call.
     // NULL input drains delay. Output is a single packed mono float plane.
-    let input = frame.map_or(std::ptr::null(), |f| unsafe {
+    let input: *mut *const u8 = frame.map_or(std::ptr::null_mut(), |f| unsafe {
         (*f.as_ptr()).extended_data.cast()
     });
     let capacity = unsafe { ffi::swr_get_out_samples(swr.as_mut_ptr(), count) };
@@ -78,9 +78,9 @@ pub fn convert<'a>(
         return Err(Error::Invalid("excessive resampler output bound"));
     }
     buffer.resize(capacity as usize, 0.0);
-    let output = buffer.as_mut_ptr().cast();
+    let mut output = buffer.as_mut_ptr().cast();
     // swr_convert writes at most capacity mono samples, without retaining pointers.
-    let n = unsafe { ffi::swr_convert(swr.as_mut_ptr(), &output, capacity, input, count) };
+    let n = unsafe { ffi::swr_convert(swr.as_mut_ptr(), &raw mut output, capacity, input, count) };
     if n < 0 {
         return Err(ff::Error::from(n).into());
     }

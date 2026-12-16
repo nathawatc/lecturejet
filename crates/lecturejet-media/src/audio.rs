@@ -51,6 +51,12 @@ impl Pcm {
     ) -> Result<(), Error> {
         let rate = frame.rate();
         let layout = frame.channel_layout();
+        // Older decoders can provide a channel count but no speaker mask.
+        let layout = if layout.is_empty() && matches!(frame.channels(), 1 | 2) {
+            ChannelLayout::default(i32::from(frame.channels()))
+        } else {
+            layout
+        };
         let format = frame.format();
         if frame.is_corrupt()
             || frame.samples() == 0
