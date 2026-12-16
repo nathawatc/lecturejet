@@ -142,8 +142,14 @@ fn scan(
     let mut detector = Detector::new(policy);
     let mut next_update = 0;
     let mut cost = Duration::ZERO;
-    let (origin_pts, time_base, decoder, probe) =
-        stream_pcm(&mut input, &selection, rnnoise, cancel, start, |chunk| {
+    let (origin_pts, time_base, decoder, probe) = stream_pcm(
+        Some(source),
+        &mut input,
+        &selection,
+        rnnoise,
+        cancel,
+        start,
+        |chunk| {
             let t = Instant::now();
             match chunk {
                 audio::Chunk::Samples(samples) => {
@@ -159,7 +165,8 @@ fn scan(
                 next_update = samples + 4800;
             }
             Ok(())
-        })?;
+        },
+    )?;
     let decode = start.elapsed() - probe - cost;
     let analysis = detector.finish()?;
     source.verify()?;
@@ -181,6 +188,7 @@ fn scan(
 }
 
 fn stream_pcm(
+    source: Option<&Input>,
     input: &mut ff::format::context::Input,
     selection: &Selection,
     rnnoise: bool,
@@ -192,6 +200,10 @@ fn stream_pcm(
     let track = input
         .stream(stream)
         .ok_or(Error::Invalid("missing audio track"))?;
+    let edit = match source {
+        Some(source) => source.audio_edit(input, &track, cancel)?,
+        None => None,
+    };
     let time_base = track.time_base();
     let params = track.parameters();
     let codec = probe::audio_codec(params.id())?;
@@ -210,18 +222,18 @@ fn stream_pcm(
         }
         consume(chunk)
     };
-    let result =
-        audio::decode(
-            input,
-            stream,
-            time_base,
-            &mut audio,
-            cancel,
-            |chunk| match &mut filter {
-                Some(filter) => filter.push(chunk, &mut emit),
-                None => emit(chunk),
-            },
-        );
+    let result = audio::decode(
+        input,
+        stream,
+        time_base,
+        &mut audio,
+        edit,
+        cancel,
+        |chunk| match &mut filter {
+            Some(filter) => filter.push(chunk, &mut emit),
+            None => emit(chunk),
+        },
+    );
     if cancel.load(Ordering::Relaxed) {
         return Err(Error::Cancelled);
     }

@@ -8,10 +8,10 @@ and independently decoded the fixtures. No tests were ignored.
 
 | Linked FFmpeg | All-target check | Workspace tests |
 | --- | --- | --- |
-| 6.1.7 | Pass | 79/80 |
-| 7.1.6 | Pass | 79/80 |
-| 8.1.4 | Pass | 79/80 |
-| n9.1 | Pass | 80/80 |
+| 6.1.7 | Pass | 81/81 |
+| 7.1.6 | Pass | 81/81 |
+| 8.1.4 | Pass | 81/81 |
+| n9.1 | Pass | 81/81 |
 
 Commands: `cargo check --workspace --all-targets --locked --offline` and
 `cargo test --workspace --locked --offline --no-fail-fast`. Older upstream
@@ -31,7 +31,7 @@ decoded length. All seven software render tests pass on all four builds.
 ## Unresolved MP4/MOV AAC Input
 
 Run `cargo test --locked -p lecturejet-media --test analyze non_default_track_resamples_and_drains`.
-On 6–8 the selected 44.1 kHz stream yields 96967 normalized samples rather
+Before correction on 6–8 the selected 44.1 kHz stream yields 96967 normalized samples rather
 than 96000. This changes the observed extent and the trailing cut. A
 single-track reproducer isolates the native behavior from stream selection:
 
@@ -53,6 +53,19 @@ values in 1/44100 units. All versions reported stream duration 88200.
 In particular, 8.1.4 does not expose the trim in either the packet duration
 or discard metadata. A generic short-packet rule cannot solve this. Capping
 PCM at probe duration risks truncating speech on inaccurate metadata and
-violates DESIGN §4.2. Independently parsing MOV edit lists or patching the
-system demuxer is outside the current implementation scope. Do not advertise
-6–8 compatibility or relax the sample-exact assertion.
+violates DESIGN §4.2. The approved compatibility path instead uses `mp4-atom` 0.17.1
+(MIT OR Apache-2.0, Rust 1.88) for header and leaf decoding. On the older
+libraries it walks the pinned file by box size, matches `tkhd` to the
+selected stream ID, and reads only bounded leaves. It supports one unit-rate
+media edit with an optional leading empty edit. FFmpeg handles the start;
+the application checks the observed origin and intersects decoded PCM with
+the presentation edit before resampling, rounding to nearest input sample.
+It never extends decoded audio. Complex edit lists fail explicitly. Native
+staged playback verification does not use this correction.
+
+The selected-track test now yields 96000 samples. An independently generated
+48137-sample AAC fixture preserves peaks at samples 123 and 48076 on all four
+versions. On real lecture 3.3 all four returned stream 1, origin 0, 42544128
+observed samples, 13274880 removed samples and 245 cuts. This is a correctness
+comparison, not a timing comparison. The locked workspace also passed on
+Rust 1.92.0 with system FFmpeg n9.1.

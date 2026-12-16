@@ -127,6 +127,7 @@ pub fn decode(
     stream: usize,
     tb: ff::Rational,
     decoder: &mut ff::decoder::Audio,
+    edit: Option<crate::input::Edit>,
     cancel: &AtomicBool,
     mut consume: impl FnMut(Chunk<'_>) -> Result<(), Error>,
 ) -> Result<i64, Error> {
@@ -175,6 +176,20 @@ pub fn decode(
             }
             match decoder.receive_frame(&mut frame) {
                 Ok(()) => {
+                    if let Some(edit) = edit {
+                        let pts = frame
+                            .timestamp()
+                            .or_else(|| frame.pts())
+                            .ok_or(Error::Invalid("missing MOV audio timestamp"))?;
+                        let count = edit.retained(
+                            pcm.first.unwrap_or(pts),
+                            pts,
+                            tb,
+                            frame.rate(),
+                            frame.samples(),
+                        )?;
+                        frame.set_samples(count);
+                    }
                     pcm.normalize(&frame, tb, &mut consume)?;
                     progress = true;
                 }

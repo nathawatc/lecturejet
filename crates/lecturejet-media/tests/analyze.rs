@@ -51,6 +51,42 @@ fn non_default_track_resamples_and_drains() {
 }
 
 #[test]
+fn mov_edit_preserves_onset_and_partial_tail_impulses() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("impulses.m4a");
+    fixture(
+        &path,
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "aevalsrc='0.8*(eq(n,123)+eq(n,48076))':s=48000:d=1.1,atrim=end_sample=48137",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "192k",
+            "-movie_timescale",
+            "48000",
+        ],
+    );
+    let mut pcm = Vec::new();
+    let report = lecturejet_media::analyze_with_pcm(&path, None, false, Default::default(), |s| {
+        pcm.extend_from_slice(s);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(report.origin_pts, 0);
+    assert_eq!(pcm.len(), 48137);
+    for expected in [123, 48076] {
+        let peak = (expected - 60..=expected + 60)
+            .max_by(|&a, &b| pcm[a].abs().total_cmp(&pcm[b].abs()))
+            .unwrap();
+        assert_eq!(peak, expected);
+        assert!(pcm[peak].abs() > 0.1);
+    }
+}
+
+#[test]
 fn unobserved_time_is_not_quiet_pcm() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("gap.mkv");

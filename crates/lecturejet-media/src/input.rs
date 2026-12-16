@@ -1,4 +1,6 @@
+mod mov;
 use crate::{Error, ff};
+pub(crate) use mov::Edit;
 use rustix::fs::{Mode, OFlags, open};
 use std::{
     fs::{self, File, Metadata},

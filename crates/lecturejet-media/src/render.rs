@@ -38,6 +38,7 @@ fn verify_delayed_audio(
     let mismatch =
         || Error::Invalid("delayed MP4 audio does not round-trip exactly; use MKV instead");
     let (pts, tb, _, _) = stream_pcm(
+        None, // Verify native playback, without input edit corrections.
         &mut input,
         &selection,
         false,
@@ -179,6 +180,7 @@ fn render_impl<const SEEK: bool>(
     };
     let mut next_update = 4800;
     let (pts, _, decoder, _) = stream_pcm(
+        Some(&source),
         &mut input,
         &selection,
         options.rnnoise,
