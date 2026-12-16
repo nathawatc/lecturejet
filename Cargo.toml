@@ -3,8 +3,12 @@ members = ["crates/lecturejet-core", "crates/lecturejet-media", "crates/lecturej
 resolver = "3"
 
 [workspace.package]
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.92"
+repository = "https://github.com/nathawatc/lecturejet"
+license = "Unlicense"
+
 publish = false
 
 [workspace.lints.rust]
@@ -14,3 +18,9 @@ unsafe_code = "deny"
 lecturejet-core = { path = "crates/lecturejet-core" }
 lecturejet-media = { path = "crates/lecturejet-media" }
 thiserror = "2"
+
+[profile.release]
+strip = true
+lto = true
+panic = "abort"
+codegen-units = 1

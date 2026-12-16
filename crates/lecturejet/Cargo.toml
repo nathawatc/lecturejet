@@ -1,7 +1,13 @@
 [package]
 name = "lecturejet"
+version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+description = "Remove long silence from recorded lectures"
+repository.workspace = true
+license.workspace = true
+keywords = ["ffmpeg", "lecture", "silence-removal", "vaapi"]
+categories = ["command-line-utilities", "multimedia"]
 publish.workspace = true
 
 [lints]

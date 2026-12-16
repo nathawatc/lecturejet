@@ -1,7 +1,13 @@
 [package]
 name = "lecturejet-media"
+version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+description = "FFmpeg decoding, audio denoising, and video rendering for LectureJet"
+repository.workspace = true
+license.workspace = true
+keywords = ["ffmpeg", "rnnoise", "transcoding", "vaapi"]
+categories = ["multimedia::audio", "multimedia::video"]
 publish.workspace = true
 
 [lints]
