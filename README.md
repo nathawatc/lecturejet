@@ -1,165 +1,106 @@
-# Lecture Jet
+# LectureJet
 
-Linux CLI tool for removing silence from recorded lectures while preserving natural speech cadence.
+LectureJet is a Rust CLI for Linux that shortens recorded lectures by removing long quiet
+intervals. It leaves a margin around speech and applies the same cuts to audio and video.
+Use `analyze` to review cuts before rendering. See [DESIGN.md](DESIGN.md) for the design contract.
 
-## Key Features
+## Build and Run
 
-- **Speech-First Trimming**: Prioritizes natural speech cadence over aggressive cutting.
-- **Hardware-Accelerated Encoding**: Fast H.264 and HEVC encoding via Linux VAAPI with GPU scaling.
-- **Vectorized Audio Analysis**: High-throughput audio window analysis accelerated with AVX2 and FMA3.
-- **Embedded Neural Denoising**: Built-in RNNoise (`arnndn`) suppression with embedded neural weights.
-- **Fast Gap Seeking**: Bypasses full linear video decoding by seeking over silent gaps.
-- **Interactive Wizard & Terminal Dashboard**: Real-time EMA ETA progress, cut counters, and GPU setup.
-- **Atomic Publication**: Commits via atomic rename, preventing damaged files on cancel or crash.
+Use Rust 1.92 or newer with Cargo, a C compiler and linker, `pkg-config`, Clang/libclang for
+bindgen, and matching FFmpeg development headers and shared libraries: `libavformat`,
+`libavcodec`, `libavutil`, `libswresample` and `libswscale`. Rendering uses Linux procfs.
+VAAPI is optional and needs a working driver and access to a DRM render node.
 
-## Installation
-
-### System Requirements
-
-- **Operating System**: Linux (kernel 3.15+ for `memfd_create` and atomic file replacement)
-- **Hardware**: GPU with VAAPI encoding support (Intel, AMD)
-- **Go**: 1.26 or newer
-- **FFmpeg**: 6.0+ (`libavformat`, `libavcodec`, `libavutil`, `libswresample`, `libavfilter`) and `libva`
-
-### Distribution Packages
-
-#### Arch Linux
-
-```bash
-sudo pacman -S --needed go ffmpeg libva-mesa-driver make pkgconf
+```sh
+cargo build --release --locked
+./target/release/lecturejet doctor
+./target/release/lecturejet probe lecture.mp4
+./target/release/lecturejet analyze lecture.mp4 --dump-cuts
+./target/release/lecturejet render lecture.mp4
 ```
 
-#### Ubuntu / Debian
+`doctor` reports the linked FFmpeg version, encoders, VAAPI contexts and denoiser. A listed
+encoder does not guarantee that a device can use it. LectureJet calls FFmpeg libraries directly;
+the workspace tests also need `ffmpeg` and `ffprobe` on `PATH`.
 
-```bash
-sudo apt update
-sudo apt install -y golang-go ffmpeg libavcodec-dev libavformat-dev \
-    libavutil-dev libswresample-dev libavfilter-dev libva-dev \
-    libva-drm2 make pkg-config
+```sh
+cargo check --workspace --all-targets --locked
+cargo test --workspace --locked
 ```
 
-Ensure your user account has permission to access the GPU render node:
+## Controls and Scripting
 
-```bash
-ls -l /dev/dri/renderD128
-sudo usermod -aG render $USER
-# Log out and back in for group changes to take effect
+`render` starts a wizard when stdin, stdout and stderr are terminals in text mode. It asks only
+about unresolved choices: container, codec, hardware, device and RNNoise. The device menu appears
+only for multiple eligible nodes. WebM skips hardware questions. `analyze` prompts only with
+`--interactive`. Use `--non-interactive` for scripts. JSON and piped runs never prompt.
+
+```sh
+./target/release/lecturejet analyze lecture.mp4 --json --dump-cuts --progress off
+./target/release/lecturejet render lecture.mp4 short.mkv --non-interactive --hardware off
+./target/release/lecturejet render --help
+./target/release/lecturejet completions bash
 ```
 
-### Build from Source
+- `--audio-stream` takes an absolute container stream index, not an audio-track ordinal.
+- Defaults: `--threshold=-38` dBFS, `--min-silence 450` ms and `--margin 150` ms per side.
+  `--rnnoise` enables noise suppression (off by default). It can change which intervals are cut.
+- CLI options override `--config FILE`, then wizard choices, then defaults. Use flat TOML with
+  `version = 1` and keys such as `video-codec = "h264"`. Replacement flags are CLI-only.
+- Results go to stdout (`--json` for schema-versioned JSON). Prompts, diagnostics and progress
+  go to stderr. Choose `--progress auto|plain|off`.
 
-```bash
-make build
-```
+## Media and Output Profiles
 
-The compiled binary will be placed at `build/lecturejet`.
+Use local regular files, not URLs, pipes or playlists. Inputs include MP4/MOV, Matroska, WebM,
+MPEG-TS and WAV. Analysis needs audio only. Rendering requires video and audio and writes one
+video stream and one 48 kHz mono audio stream. Available codecs depend on the linked FFmpeg build.
 
-## Usage & Quickstart
+| Output | `--video-codec` | Video encoder | Audio encoder |
+| --- | --- | --- | --- |
+| MP4, MKV | `h264` | `h264_vaapi` or `libx264` | `aac` |
+| MP4, MKV | `hevc` | `hevc_vaapi` only | `aac` |
+| WebM | `auto` or `vp8` | `libvpx` | `libopus` |
+| WebM | `vp9` | `libvpx-vp9` | `libopus` |
 
-### Basic Usage
+For MP4 and MKV, `--video-codec auto --hardware prefer` tries VAAPI HEVC, VAAPI H.264,
+then software H.264. `require` excludes software encoding; `off` excludes VAAPI.
+`--vaapi-device` pins a device and rules out software encoding. VAAPI encoding may use
+GPU-resident frames or software decoding with upload. WebM is software-only.
+`--hevc-tag hev1|hvc1` requires explicit MP4 HEVC; the default tag is `hev1`.
 
-Render an input video with default automatic output naming:
+## Publication and Cancellation
 
-```bash
-./build/lecturejet lecture.mp4
-```
+Without an output path, `render` writes `<stem>.out.<extension>` beside the input (default MP4).
+An explicit `.mp4`, `.mkv` or `.webm` suffix selects the container and must agree with
+`--container`. Use `--force` to replace a different file. To replace the input, use `--in-place`
+without an output path or `--force`. Interactive in-place renders require confirmation.
 
-This generates `lecture.out.mp4` by default.
+LectureJet finalizes and syncs a private stage beside the destination, rechecks the input and
+publishes by atomic rename. SIGINT and SIGTERM request cooperative cancellation; native calls
+may delay it. Cancellation before commit leaves the destination unchanged. Once commit wins,
+LectureJet finishes cleanup and reports the outcome. Crashes can leave private stages behind.
+Avoid concurrent edits to the input or destination.
 
-Specify an explicit output file:
+Exit codes: `0` success, `1` workflow or media error, `2` usage or configuration error,
+`3` **output visible** with a sync or cleanup warning, `130` cancelled or declined.
 
-```bash
-./build/lecturejet lecture.mp4 processed.mp4
-```
+## Qualification and Limitations
 
-In-place atomic replacement with `--force` (overwrites input file directly):
+- [FFmpeg software tests](benchmarks/ffmpeg.md): linked versions 6.1.7, 7.1.6, 8.1.4 and n9.1
+  each passed 81/81 tests on Linux x86-64. System n9.1 tools generated and independently decoded
+  the fixtures. These results do not qualify other builds or drivers.
+- Hardware qualification is limited to a single GPU. **Multi-GPU selection is unverified.**
+- CLI renders decode video linearly. Gap seeking is opt-in through the media API only.
+- The older FFmpeg AAC correction rejects complex MP4/MOV edit lists. If delayed MP4 audio
+  fails playback verification, try MKV instead.
+- [Analysis benchmarks](benchmarks/gate0.md) and [RNNoise measurements](benchmarks/rnnoise.md)
+  describe specific builds and recordings, not release performance or speech-quality guarantees.
 
-```bash
-./build/lecturejet lecture.mp4 --force
-```
+## Licensing
 
-### Silence Analysis Only
-
-Scan an input video, compute window metrics, and report detected cuts without encoding:
-
-```bash
-./build/lecturejet analyze lecture.mp4
-```
-
-### Non-Interactive / Scripting Mode
-
-Bypass the interactive GPU and audio wizard by specifying `--non-interactive`:
-
-```bash
-./build/lecturejet lecture.mp4 --non-interactive --video-codec hevc
-```
-
-## CLI Reference
-
-### Render Options (`lecturejet <input.mp4> [output.mp4] [options]`)
-
-| Flag                 | Default | Description                                                     |
-| -------------------- | ------- | --------------------------------------------------------------- |
-| `--video-codec`      | `hevc`  | Video encoder codec: `hevc` or `h264`                           |
-| `--hevc-tag`         | `hev1`  | HEVC codec tag: `hev1` (universal) or `hvc1` (Apple compatible) |
-| `--vaapi-device`     | auto    | VAAPI render node path (e.g., `/dev/dri/renderD128`)            |
-| `--rnnoise`          | `false` | Enable RNNoise neural background noise suppression              |
-| `--rnnoise-strength` | `100`   | RNNoise suppression strength (`0` to `100`)                     |
-| `--mono`             | `true`  | Downmix audio to mono (default; required with `--rnnoise`)      |
-| `--stereo`           | `false` | Force stereo output channel retention                           |
-| `--threshold`        | `-38`   | Silence detection threshold in dBFS                             |
-| `--min-silence`      | `450`   | Minimum silence duration in milliseconds before cutting         |
-| `--margin`           | `150`   | Speech safety margin in milliseconds before and after cuts      |
-| `--threads`          | `auto`  | Video decoder thread count or auto                              |
-| `--force`            | `false` | Overwrite destination file or allow in-place input replacement  |
-| `--non-interactive`  | `false` | Skip interactive wizard and use flags/defaults                  |
-| `-v`, `--verbose`    | `false` | Enable verbose demuxer, seeker, and filter logging              |
-
-### Analysis Options (`lecturejet analyze <input.mp4> [options]`)
-
-| Flag                 | Default | Description                                       |
-| -------------------- | ------- | ------------------------------------------------- |
-| `--threshold`        | `-38`   | Silence detection threshold in dBFS               |
-| `--min-silence`      | `450`   | Minimum silence duration in milliseconds          |
-| `--margin`           | `150`   | Speech safety margin in milliseconds              |
-| `--rnnoise`          | `false` | Evaluate silence detection after applying RNNoise |
-| `--rnnoise-strength` | `100`   | RNNoise suppression strength (`0` to `100`)       |
-| `-v`, `--verbose`    | `false` | Enable detailed logging                           |
-
-## Verification & Testing
-
-Execute repository verification targets:
-
-```bash
-make native-check   # Validate C sources with -Wall -Wextra -Werror -pedantic -std=gnu11
-make test           # Run standard unit tests
-make test-race      # Run data race detection tests
-make vet            # Static analysis via go vet
-make bench          # Run SIMD analysis and timeline benchmarks
-make integration    # Run end-to-end synthetic media test suite
-```
-
-## Troubleshooting
-
-- **`no usable VAAPI encoder`**:
-  Ensure your GPU drivers are installed and verify that FFmpeg detects VAAPI encoders:
-
-  ```bash
-  ffmpeg -hide_banner -encoders | grep vaapi
-  ```
-
-- **`opening VAAPI device ... permission denied`**:
-  Add your user to the appropriate group:
-
-  ```bash
-  sudo usermod -aG render $USER
-  ```
-
-- **`encoder is unavailable for selected VAAPI device`**:
-  Your GPU hardware may not support the selected codec profile (e.g. HEVC 10-bit on older hardware).
-
-## Known Limitations
-
-- **Linux Platform**: Requires Linux kernel 3.15+ for `memfd_create` and atomic file rename guarantees.
-- **Hardware Acceleration**: Video encoding requires a VAAPI-compatible GPU device.
-- **Container Format**: Input and output containers must be MP4 with AAC audio encoding.
+LectureJet is released under the [Unlicense](LICENSE). Dependencies retain their own licenses.
+`mp4-atom` 0.17.1 (MIT OR Apache-2.0) reads MP4/MOV edit metadata for older FFmpeg versions.
+Before redistributing binaries, review the Rust dependencies and the exact dynamically linked
+[FFmpeg build](https://ffmpeg.org/legal.html). FFmpeg licensing depends on configuration;
+GPL components such as `libx264` change the applicable terms.

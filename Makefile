@@ -1,33 +1,39 @@
-BIN := build/lecturejet
-C_SOURCES := native/lecturejet.c $(wildcard native/*/*.c)
+CARGO ?= cargo
 
-.PHONY: all build native-check test test-race vet bench integration clean
+.PHONY: all build fmt fmt-check check test-core test clippy docs lint verify wizard clean
 
 all: build
 
 build:
-	mkdir -p build
-	CGO_ENABLED=1 go build -o $(BIN) ./cmd/lecturejet
+	$(CARGO) build --locked --release
 
-native-check:
-	@for f in $(C_SOURCES); do \
-		gcc -Wall -Wextra -Werror -pedantic -std=gnu11 -fsyntax-only $$f $$(pkg-config --cflags libavformat libavcodec libavutil libswresample libavfilter) || exit 1; \
-	done
+fmt:
+	$(CARGO) fmt --all
+
+fmt-check:
+	$(CARGO) fmt --all -- --check
+
+check:
+	$(CARGO) check --locked --workspace --all-targets
+
+test-core:
+	$(CARGO) test --locked -p lecturejet-core
 
 test:
-	go test ./...
+	$(CARGO) test --locked --workspace
 
-test-race:
-	go test -race ./...
+clippy:
+	$(CARGO) clippy --locked --workspace --all-targets -- -D warnings
 
-vet:
-	go vet ./...
+docs:
+	rumdl check --no-cache AGENTS.md README.md benchmarks
 
-bench:
-	go test -run '^$$' -bench . -benchmem ./internal/analyze ./internal/timeline
+lint: fmt-check clippy docs
 
-integration: build
-	./scripts/integration.sh ./$(BIN)
+verify: check test lint build
+
+wizard: build
+	python3 scripts/qualify_wizard.py
 
 clean:
-	rm -rf build
+	$(CARGO) clean

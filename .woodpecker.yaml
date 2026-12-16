@@ -1,0 +1,20 @@
+when:
+  - event: [push, pull_request, tag]
+
+steps:
+  core-msrv:
+    image: rust:1.92-slim
+    commands:
+      - apt-get update
+      - apt-get install -y --no-install-recommends make
+      - make test-core
+
+  software:
+    image: archlinux:base-devel
+    commands:
+      - pacman -Syu --needed --noconfirm rust clang ffmpeg python rumdl
+      # The linked-library matrix is not a fixture CLI compatibility matrix.
+      - ffmpeg -version | grep -E '^ffmpeg version n?9\.1([. -]|$)'
+      - ffprobe -version | grep -E '^ffprobe version n?9\.1([. -]|$)'
+      - make verify wizard
+      - echo 'VAAPI skipped - requires user approval on a single-GPU host.'
