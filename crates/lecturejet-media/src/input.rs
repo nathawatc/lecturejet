@@ -36,7 +36,7 @@ impl Identity {
 }
 
 pub struct Input {
-    path: PathBuf,
+    path: Option<PathBuf>,
     file: Arc<File>,
     identity: Identity,
 }
@@ -50,7 +50,10 @@ impl Input {
             Mode::empty(),
         )
         .map_err(io::Error::from)?;
-        let file = File::from(fd);
+        Self::pinned(Some(path), File::from(fd))
+    }
+
+    pub fn pinned(path: Option<PathBuf>, file: File) -> Result<Self, Error> {
         let identity = Identity::read(file.metadata()?)?;
         Ok(Self {
             path,
@@ -69,7 +72,10 @@ impl Input {
     /// Recheck immediately before publication. Metadata cannot detect all in-place writes.
     pub fn verify(&self) -> Result<(), Error> {
         self.check(self.file.metadata()?)?;
-        self.check(fs::metadata(&self.path)?)
+        if let Some(path) = &self.path {
+            self.check(fs::metadata(path)?)?;
+        }
+        Ok(())
     }
 
     fn cursor(&self) -> Cursor {
@@ -87,7 +93,11 @@ impl Input {
         self.check(self.file.metadata()?)?;
         // ffmpeg-next 9.1 populates a global mutable error table on each init.
         static INIT: std::sync::OnceLock<Result<(), ff::Error>> = std::sync::OnceLock::new();
-        (*INIT.get_or_init(ff::init))?;
+        (*INIT.get_or_init(|| {
+            ff::init()?;
+            ff::log::set_level(ff::log::Level::Warning);
+            Ok(())
+        }))?;
         let io = ff::format::context::StreamIo::from_read_seek(self.cursor())?;
         let mut options = ff::Dictionary::new();
         options.set("format_whitelist", FORMATS);

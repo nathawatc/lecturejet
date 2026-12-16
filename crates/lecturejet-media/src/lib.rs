@@ -1,9 +1,14 @@
 mod audio;
 mod denoise;
+mod encode;
 mod input;
+mod mux;
 #[allow(unsafe_code)]
 mod native;
 mod probe;
+mod render;
+mod video;
+pub use render::{Profile, Receipt, render};
 
 use ffmpeg_next as ff;
 use input::Input;
@@ -61,15 +66,69 @@ pub fn analyze_with_pcm(
     audio_index: Option<usize>,
     rnnoise: bool,
     cancel: Arc<AtomicBool>,
-    mut observe: impl FnMut(&[f32]) -> std::io::Result<()>,
+    observe: impl FnMut(&[f32]) -> std::io::Result<()>,
 ) -> Result<Report, Error> {
     let start = Instant::now();
     if cancel.load(Ordering::Relaxed) {
         return Err(Error::Cancelled);
     }
     let source = Input::open(path)?;
+    Ok(scan(&source, audio_index, rnnoise, &cancel, start, observe)?.0)
+}
+
+fn scan(
+    source: &Input,
+    audio_index: Option<usize>,
+    rnnoise: bool,
+    cancel: &Arc<AtomicBool>,
+    start: Instant,
+    mut observe: impl FnMut(&[f32]) -> std::io::Result<()>,
+) -> Result<(Report, Selection), Error> {
     let mut input = source.demux(cancel.clone())?;
     let selection = Selection::probe(&input, audio_index)?;
+    let mut detector = Detector::default();
+    let mut cost = Duration::ZERO;
+    let (origin_pts, time_base, decoder, probe) =
+        stream_pcm(&mut input, &selection, rnnoise, cancel, start, |chunk| {
+            let t = Instant::now();
+            match chunk {
+                audio::Chunk::Samples(samples) => {
+                    detector.consume(samples)?;
+                    observe(samples)?;
+                }
+                audio::Chunk::Boundary(next) => detector.discontinuity(next)?,
+            }
+            cost += t.elapsed();
+            Ok(())
+        })?;
+    let decode = start.elapsed() - probe - cost;
+    let analysis = detector.finish()?;
+    source.verify()?;
+    Ok((
+        Report {
+            analysis,
+            stream: selection.audio_index(),
+            video: selection.video_index(),
+            decoder,
+            rnnoise,
+            origin_pts,
+            time_base: (time_base.0, time_base.1),
+            probe,
+            decode,
+            detector: cost,
+        },
+        selection,
+    ))
+}
+
+fn stream_pcm(
+    input: &mut ff::format::context::Input,
+    selection: &Selection,
+    rnnoise: bool,
+    cancel: &AtomicBool,
+    start: Instant,
+    mut consume: impl FnMut(audio::Chunk<'_>) -> Result<(), Error>,
+) -> Result<(i64, ff::Rational, String, Duration), Error> {
     let stream = selection.audio_index();
     let track = input
         .stream(stream)
@@ -89,35 +148,25 @@ pub fn analyze_with_pcm(
     pending.set_packet_time_base(time_base);
     let mut audio = pending.open_as(codec)?.audio()?;
     let probe = start.elapsed();
-    let mut detector = Detector::default();
-    let mut cost = Duration::ZERO;
     let mut filter = rnnoise.then(denoise::Denoiser::new);
     let mut emit = |chunk: audio::Chunk<'_>| -> Result<(), Error> {
         if cancel.load(Ordering::Relaxed) {
             return Err(Error::Cancelled);
         }
-        let t = Instant::now();
-        match chunk {
-            audio::Chunk::Samples(samples) => {
-                detector.consume(samples)?;
-                observe(samples)?;
-            }
-            audio::Chunk::Boundary(next) => detector.discontinuity(next)?,
-        }
-        cost += t.elapsed();
-        Ok(())
+        consume(chunk)
     };
-    let result = audio::decode(
-        &mut input,
-        stream,
-        time_base,
-        &mut audio,
-        &cancel,
-        |chunk| match &mut filter {
-            Some(filter) => filter.push(chunk, &mut emit),
-            None => emit(chunk),
-        },
-    );
+    let result =
+        audio::decode(
+            input,
+            stream,
+            time_base,
+            &mut audio,
+            cancel,
+            |chunk| match &mut filter {
+                Some(filter) => filter.push(chunk, &mut emit),
+                None => emit(chunk),
+            },
+        );
     if cancel.load(Ordering::Relaxed) {
         return Err(Error::Cancelled);
     }
@@ -125,20 +174,5 @@ pub fn analyze_with_pcm(
     if let Some(mut filter) = filter {
         filter.drain(&mut emit)?;
     }
-    let decode = start.elapsed() - probe - cost;
-    let analysis = detector.finish()?;
-    selection.validate(&input)?;
-    source.verify()?;
-    Ok(Report {
-        analysis,
-        stream,
-        video: selection.video_index(),
-        decoder,
-        rnnoise,
-        origin_pts,
-        time_base: (time_base.0, time_base.1),
-        probe,
-        decode,
-        detector: cost,
-    })
+    Ok((origin_pts, time_base, decoder, probe))
 }

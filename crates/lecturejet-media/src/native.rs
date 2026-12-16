@@ -19,6 +19,24 @@ pub fn frame() -> Result<Audio, Error> {
     Ok(frame)
 }
 
+pub fn allocate_pcm(frame: &mut Audio) -> Result<(), Error> {
+    // Newly allocated audio frame with a validated format, layout and frame size.
+    let status = unsafe { ffi::av_frame_get_buffer(frame.as_mut_ptr(), 0) };
+    if status < 0 {
+        return Err(ff::Error::from(status).into());
+    }
+    Ok(())
+}
+
+pub fn writable(frame: &mut Audio) -> Result<(), Error> {
+    // The encoder can still reference the preceding frame's planes.
+    let status = unsafe { ffi::av_frame_make_writable(frame.as_mut_ptr()) };
+    if status < 0 {
+        return Err(ff::Error::from(status).into());
+    }
+    Ok(())
+}
+
 pub fn release(packet: &mut ff::Packet) {
     // Packet::read requires an empty packet; unref leaves it reusable.
     unsafe { ffi::av_packet_unref(packet.as_mut_ptr()) };

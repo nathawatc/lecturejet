@@ -11,7 +11,7 @@ workspace = true
 lecturejet-core.workspace = true
 thiserror.workspace = true
 nnnoiseless = { version = "=0.5.2", default-features = false }
-ffmpeg-next = { version = "=9.1.0", default-features = false, features = ["codec", "format", "software-resampling"] }
+ffmpeg-next = { version = "=9.1.0", default-features = false, features = ["codec", "format", "software-resampling", "software-scaling"] }
 rustix = { version = "1", features = ["fs"] }
 
 [dev-dependencies]
