@@ -62,6 +62,53 @@ impl Selection {
     }
 }
 
+pub(crate) fn audio_codec(id: ff::codec::Id) -> Result<ff::Codec, Error> {
+    match id {
+        ff::codec::Id::AAC => ff::decoder::find_by_name("aac"),
+        id => ff::decoder::find(id),
+    }
+    .ok_or(ff::Error::DecoderNotFound.into())
+}
+
+pub struct Info {
+    pub format: String,
+    pub audio: usize,
+    pub video: Option<usize>,
+    pub audio_decoder: String,
+    pub video_decoder: Option<String>,
+    pub rate: i32,
+    pub time_base: (i32, i32),
+    pub id: i32,
+}
+
+pub fn inspect(
+    path: &std::path::Path,
+    index: Option<usize>,
+    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+) -> Result<Info, Error> {
+    let source = crate::Input::open(path)?;
+    let input = source.demux(cancel)?;
+    let s = Selection::probe(&input, index)?;
+    let Media::Audio { sample_rate, .. } = s.audio.media else {
+        return Err(Error::Invalid("not audio"));
+    };
+    source.verify()?;
+    Ok(Info {
+        format: input.format().name().to_owned(),
+        audio: s.audio_index(),
+        video: s.video_index(),
+        audio_decoder: audio_codec(s.audio.codec)?.name().to_owned(),
+        video_decoder: s
+            .video
+            .as_ref()
+            .and_then(|v| ff::decoder::find(v.codec))
+            .map(|c| c.name().to_owned()),
+        rate: sample_rate,
+        time_base: s.audio.time_base,
+        id: s.audio.id,
+    })
+}
+
 #[allow(unsafe_code)]
 fn real_video(stream: &ff::Stream<'_>) -> bool {
     if stream.parameters().medium() != Type::Video {

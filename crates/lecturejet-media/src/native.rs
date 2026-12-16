@@ -1,6 +1,13 @@
 use crate::{Error, ff};
 use ff::{codec, ffi, frame::Audio, packet::Mut, software::resampling};
 
+pub fn ffmpeg_version() -> String {
+    // libavutil returns a static NUL-terminated version string.
+    unsafe { std::ffi::CStr::from_ptr(ffi::av_version_info()) }
+        .to_string_lossy()
+        .into_owned()
+}
+
 pub fn context(codec: ff::Codec) -> Result<codec::Context, Error> {
     let ctx = codec::Context::new_with_codec(codec);
     // The wrapper does not check avcodec_alloc_context3 before set_parameters.

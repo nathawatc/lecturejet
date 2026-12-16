@@ -107,6 +107,10 @@ impl Detector {
         }
     }
 
+    pub fn progress(&self) -> (u64, usize) {
+        (self.samples, self.cuts.len())
+    }
+
     pub fn consume(&mut self, mut pcm: &[f32]) -> Result<(), AnalysisError> {
         if pcm.len() as u64 > MAX_SOURCE_SAMPLES - self.position {
             return Err(AnalysisError::Extent);

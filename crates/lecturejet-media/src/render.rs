@@ -1,5 +1,5 @@
 use crate::{
-    Error, Input, Report,
+    AnalyzeOptions, Error, Input, Profile, Report, ResolvedProfile,
     encode::{Audio, Trim},
     ff,
     mux::Mux,
@@ -14,27 +14,10 @@ use std::{
     time::Instant,
 };
 
-#[derive(Clone, Copy, Debug)]
-pub enum Profile {
-    Mp4,
-    Matroska,
-    Vp8,
-    Vp9,
-}
-
-impl Profile {
-    pub fn names(self) -> (&'static str, &'static str, &'static str) {
-        match self {
-            Self::Mp4 => ("mp4", "libx264", "aac"),
-            Self::Matroska => ("matroska", "libx264", "aac"),
-            Self::Vp8 => ("webm", "libvpx", "libopus"),
-            Self::Vp9 => ("webm", "libvpx-vp9", "libopus"),
-        }
-    }
-}
-
 pub struct Receipt {
     pub identity: (u64, u64, u64),
+    pub profile: ResolvedProfile,
+    pub resident: bool,
     pub report: Report,
     pub frames: u64,
     pub samples: u64,
@@ -81,53 +64,71 @@ pub fn render(
     pinned: &File,
     writer: File,
     profile: Profile,
-    stream: Option<usize>,
-    rnnoise: bool,
+    options: AnalyzeOptions,
     cancel: Arc<AtomicBool>,
+    mut progress: impl FnMut(bool, u64, Option<u64>, usize),
 ) -> Result<Receipt, Error> {
     let source = Input::pinned(Some(path.to_owned()), pinned.try_clone()?)?;
     let (report, selection) = scan(
         &source,
-        stream,
-        rnnoise,
+        options,
         &cancel,
         Instant::now(),
         |_| Ok(()),
+        &mut progress,
     )?;
     let index = report
         .video
         .ok_or(Error::Invalid("render requires video"))?;
     let plan = report.analysis.plan();
-    let (format, vcodec, acodec) = profile.names();
+    let candidates = profile.candidates()?;
+    let total = report.analysis.extent();
+    let cuts = report.analysis.cuts().len();
+    progress(true, 0, Some(total), cuts);
     let mut input = source.demux(cancel.clone())?;
     selection.validate(&input)?;
-    let images = source.demux(cancel.clone())?;
-    selection.validate(&images)?;
+
     let (num, den) = report.time_base;
     let audio_origin = TimeBase::new(num as u32, den as u32)
         .and_then(|tb| tb.rescale_floor(report.origin_pts, TimeBase::new(1, 720_000)?))
         .ok_or(Error::Invalid("audio origin overflow"))?;
-    let mut video = Video::new(
-        images,
-        index,
-        plan,
-        audio_origin,
-        vcodec,
-        true,
-        cancel.clone(),
-    )?;
+    let mut attempt = Err(Error::Invalid("no compatible video encoder"));
+    'profile: for candidate in candidates {
+        for hardware_decode in [true, false] {
+            if hardware_decode && candidate.device.is_none() {
+                continue;
+            }
+            let images = source.demux(cancel.clone())?;
+            selection.validate(&images)?;
+            let config = crate::video::Config {
+                encoder_name: candidate.video,
+                device: candidate.device.as_deref(),
+                hardware_decode,
+            };
+            match Video::new(images, index, plan, audio_origin, config, cancel.clone()) {
+                Ok(video) => {
+                    attempt = Ok((video, candidate));
+                    break 'profile;
+                }
+                Err(Error::Cancelled) => return Err(Error::Cancelled),
+                Err(e) => attempt = Err(e),
+            }
+        }
+    }
+    let (mut video, profile) = attempt?;
+    let resident = video.resident();
     let common = audio_origin.min(video.first_pts());
     video.set_origin(common);
     // Round once to the nearest audio sample. All subsequent audio PTS are sample counts.
     let offset = i64::try_from((i128::from(audio_origin) - i128::from(common) + 7) / 15)
         .map_err(|_| Error::Invalid("invalid audio start"))?;
-    let mut audio = Audio::new(acodec, offset)?;
-    let verify = (format == "mp4" && offset != 0)
+    let mut audio = Audio::new(profile.audio, offset)?;
+    let verify = (profile.format == "mp4" && offset != 0)
         .then(|| writer.try_clone())
         .transpose()?;
     let mut mux = Mux::new(
         writer,
-        format,
+        &profile,
         video.encoder(),
         &audio.encoder,
         cancel.clone(),
@@ -147,13 +148,21 @@ pub fn render(
         }
         mux.write(false, packet)
     };
+    let mut next_update = 4800;
     let (pts, _, decoder, _) = stream_pcm(
         &mut input,
         &selection,
-        rnnoise,
+        options.rnnoise,
         &cancel,
         Instant::now(),
-        |chunk| trim.consume(plan, chunk, &cancel, |pcm| audio.push(pcm, &mut schedule)),
+        |chunk| {
+            trim.consume(plan, chunk, &cancel, |pcm| audio.push(pcm, &mut schedule))?;
+            if trim.position >= next_update {
+                progress(true, trim.position, Some(total), cuts);
+                next_update = trim.position + 4800;
+            }
+            Ok(())
+        },
     )?;
     audio.finish(&mut schedule)?;
     if pts != report.origin_pts
@@ -178,6 +187,8 @@ pub fn render(
     source.verify()?;
     Ok(Receipt {
         identity,
+        profile,
+        resident,
         report,
         frames,
         samples,

@@ -29,12 +29,13 @@ pub(crate) struct Mux {
 impl Mux {
     pub(crate) fn new(
         file: File,
-        format: &str,
+        profile: &crate::ResolvedProfile,
         video: &ff::encoder::video::Encoder,
         audio: &ff::encoder::audio::Encoder,
         cancel: Arc<AtomicBool>,
     ) -> Result<Self, Error> {
         check_cancel(&cancel)?;
+        let format = profile.format;
         if !matches!(format, "mp4" | "matroska" | "webm") {
             return Err(Error::Invalid("unsupported output muxer"));
         }
@@ -51,6 +52,9 @@ impl Mux {
         };
         let video_index = add(video)?;
         let audio_index = add(audio)?;
+        if let Some(tag) = profile.tag {
+            native::set_tag(&mut output, video_index, tag)?;
+        }
         let header = output.write_header();
         check_cancel(&cancel)?;
         native::check_io(&mut output, false)?;
@@ -147,6 +151,25 @@ fn time_base(base: ff::Rational) -> Result<ff::Rational, Error> {
 mod native {
     use super::*;
     use ff::{ffi, packet::Mut};
+
+    pub(super) fn set_tag(
+        output: &mut Output,
+        index: usize,
+        tag: crate::HevcTag,
+    ) -> Result<(), Error> {
+        let mut stream = output
+            .stream_mut(index)
+            .ok_or(Error::Invalid("missing video stream"))?;
+        let value = match tag {
+            crate::HevcTag::Hev1 => *b"hev1",
+            crate::HevcTag::Hvc1 => *b"hvc1",
+        };
+        // The stream owns its populated codec parameters before header writing.
+        unsafe {
+            (*(*stream.as_mut_ptr()).codecpar).codec_tag = u32::from_le_bytes(value);
+        }
+        Ok(())
+    }
 
     pub(super) fn priming(audio: &ff::encoder::audio::Encoder) -> i64 {
         // Encoder delay is finalized at open and expressed in audio samples.

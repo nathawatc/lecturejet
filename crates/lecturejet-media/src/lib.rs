@@ -1,14 +1,35 @@
 mod audio;
 mod denoise;
 mod encode;
+mod hw;
 mod input;
+mod profile;
+pub use hw::devices;
+pub use profile::{Codec, Container, Hardware, HevcTag, Profile, ResolvedProfile};
 mod mux;
 #[allow(unsafe_code)]
 mod native;
 mod probe;
+pub use native::ffmpeg_version;
+pub use probe::{Info, inspect};
+
+pub fn available_encoders() -> Vec<&'static str> {
+    [
+        "h264_vaapi",
+        "hevc_vaapi",
+        "libx264",
+        "libvpx",
+        "libvpx-vp9",
+        "aac",
+        "libopus",
+    ]
+    .into_iter()
+    .filter(|name| ff::encoder::find_by_name(name).is_some())
+    .collect()
+}
 mod render;
 mod video;
-pub use render::{Profile, Receipt, render};
+pub use render::{Receipt, render};
 
 use ffmpeg_next as ff;
 use input::Input;
@@ -36,6 +57,13 @@ pub enum Error {
     Analysis(#[from] AnalysisError),
     #[error("cancelled")]
     Cancelled,
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct AnalyzeOptions {
+    pub stream: Option<usize>,
+    pub rnnoise: bool,
+    pub policy: lecturejet_core::SilencePolicy,
 }
 
 pub struct Report {
@@ -68,25 +96,51 @@ pub fn analyze_with_pcm(
     cancel: Arc<AtomicBool>,
     observe: impl FnMut(&[f32]) -> std::io::Result<()>,
 ) -> Result<Report, Error> {
+    analyze_options(
+        path,
+        AnalyzeOptions {
+            stream: audio_index,
+            rnnoise,
+            ..Default::default()
+        },
+        cancel,
+        observe,
+        |_, _, _, _| {},
+    )
+}
+
+pub fn analyze_options(
+    path: &Path,
+    options: AnalyzeOptions,
+    cancel: Arc<AtomicBool>,
+    observe: impl FnMut(&[f32]) -> std::io::Result<()>,
+    progress: impl FnMut(bool, u64, Option<u64>, usize),
+) -> Result<Report, Error> {
     let start = Instant::now();
     if cancel.load(Ordering::Relaxed) {
         return Err(Error::Cancelled);
     }
     let source = Input::open(path)?;
-    Ok(scan(&source, audio_index, rnnoise, &cancel, start, observe)?.0)
+    Ok(scan(&source, options, &cancel, start, observe, progress)?.0)
 }
 
 fn scan(
     source: &Input,
-    audio_index: Option<usize>,
-    rnnoise: bool,
+    options: AnalyzeOptions,
     cancel: &Arc<AtomicBool>,
     start: Instant,
     mut observe: impl FnMut(&[f32]) -> std::io::Result<()>,
+    mut progress: impl FnMut(bool, u64, Option<u64>, usize),
 ) -> Result<(Report, Selection), Error> {
+    let AnalyzeOptions {
+        stream: audio_index,
+        rnnoise,
+        policy,
+    } = options;
     let mut input = source.demux(cancel.clone())?;
     let selection = Selection::probe(&input, audio_index)?;
-    let mut detector = Detector::default();
+    let mut detector = Detector::new(policy);
+    let mut next_update = 0;
     let mut cost = Duration::ZERO;
     let (origin_pts, time_base, decoder, probe) =
         stream_pcm(&mut input, &selection, rnnoise, cancel, start, |chunk| {
@@ -99,6 +153,11 @@ fn scan(
                 audio::Chunk::Boundary(next) => detector.discontinuity(next)?,
             }
             cost += t.elapsed();
+            let (samples, cuts) = detector.progress();
+            if samples >= next_update {
+                progress(false, samples, None, cuts);
+                next_update = samples + 4800;
+            }
             Ok(())
         })?;
     let decode = start.elapsed() - probe - cost;
@@ -135,11 +194,7 @@ fn stream_pcm(
         .ok_or(Error::Invalid("missing audio track"))?;
     let time_base = track.time_base();
     let params = track.parameters();
-    let codec = match params.id() {
-        ff::codec::Id::AAC => ff::decoder::find_by_name("aac"),
-        id => ff::decoder::find(id),
-    }
-    .ok_or(ff::Error::DecoderNotFound)?;
+    let codec = probe::audio_codec(params.id())?;
     let decoder = codec.name().to_owned();
     let mut context = native::context(codec)?;
     context.set_parameters(params)?;

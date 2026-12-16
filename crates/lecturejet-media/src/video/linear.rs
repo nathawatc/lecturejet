@@ -69,6 +69,7 @@ impl<'a> Linear<'a> {
         index: usize,
         plan: &'a EditPlan,
         audio_origin: i64,
+        device: Option<&crate::hw::Device>,
         cancel: &AtomicBool,
     ) -> Result<Self, Error> {
         let stream = input
@@ -86,6 +87,9 @@ impl<'a> Linear<'a> {
         let mut ctx = native::context(codec)?;
         ctx.set_parameters(params)?;
         ctx.set_threading(ff::threading::Config::count(1));
+        if let Some(device) = device {
+            device.configure_decoder(codec, &mut ctx)?;
+        }
         let mut pending = ctx.decoder();
         pending.set_packet_time_base(tb);
         let decoder = pending.open_as(codec)?.video()?;

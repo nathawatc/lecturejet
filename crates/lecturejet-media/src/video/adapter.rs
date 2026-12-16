@@ -11,11 +11,11 @@ pub(super) fn empty() -> Result<Frame, Error> {
     Ok(frame)
 }
 
-pub(super) fn output(width: u32, height: u32) -> Result<Frame, Error> {
+pub(super) fn output(width: u32, height: u32, format: ff::format::Pixel) -> Result<Frame, Error> {
     let mut frame = empty()?;
     frame.set_width(width);
     frame.set_height(height);
-    frame.set_format(ff::format::Pixel::YUV420P);
+    frame.set_format(format);
     // Fresh, configured frame; unlike Video::alloc, propagate allocation errors.
     let status = unsafe { ffi::av_frame_get_buffer(frame.as_mut_ptr(), 32) };
     if status < 0 {
