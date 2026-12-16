@@ -11,3 +11,4 @@ workspace = true
 lecturejet-media.workspace = true
 lecturejet-core.workspace = true
 clap = { version = "4", features = ["derive"] }
+signal-hook = "0.4"

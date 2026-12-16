@@ -1,12 +1,14 @@
 mod audio;
+mod input;
 #[allow(unsafe_code)]
 mod native;
+mod probe;
 
 use ffmpeg_next as ff;
+use input::Input;
 use lecturejet_core::{Analysis, AnalysisError, Detector};
-use rustix::fs::{Mode, OFlags, open};
+use probe::Selection;
 use std::{
-    fs::File,
     path::Path,
     sync::{
         Arc,
@@ -33,49 +35,31 @@ pub enum Error {
 pub struct Report {
     pub analysis: Analysis,
     pub stream: usize,
+    pub video: Option<usize>,
     pub decoder: String,
+    pub origin_pts: i64,
+    pub time_base: (i32, i32),
     pub probe: Duration,
     pub decode: Duration,
     pub detector: Duration,
 }
 
-pub fn analyze(path: &Path, cancel: Arc<AtomicBool>) -> Result<Report, Error> {
+pub fn analyze(
+    path: &Path,
+    audio_index: Option<usize>,
+    cancel: Arc<AtomicBool>,
+) -> Result<Report, Error> {
     let start = Instant::now();
-    ff::init()?;
-    let fd = open(
-        path,
-        OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC | OFlags::NOCTTY,
-        Mode::empty(),
-    )
-    .map_err(std::io::Error::from)?;
-    let file = File::from(fd);
-    if !file.metadata()?.is_file() {
-        return Err(Error::Invalid("expected a regular file"));
+    if cancel.load(Ordering::Relaxed) {
+        return Err(Error::Cancelled);
     }
-    let io = ff::format::context::StreamIo::from_read_seek(file)?;
-    let mut options = ff::Dictionary::new();
-    options.set(
-        "format_whitelist",
-        "mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,mpegts,wav",
-    );
-    options.set("protocol_whitelist", "");
-    let interrupted = cancel.clone();
-    let mut input =
-        ff::format::input_from_stream_with_interrupt(io, None, Some(options), move || {
-            interrupted.load(Ordering::Relaxed)
-        })
-        .map_err(|e| {
-            if cancel.load(Ordering::Relaxed) {
-                Error::Cancelled
-            } else {
-                e.into()
-            }
-        })?;
+    let source = Input::open(path)?;
+    let mut input = source.demux(cancel.clone())?;
+    let selection = Selection::probe(&input, audio_index)?;
+    let stream = selection.audio_index();
     let track = input
-        .streams()
-        .best(ff::media::Type::Audio)
-        .ok_or(Error::Invalid("no audio stream"))?;
-    let stream = track.index();
+        .stream(stream)
+        .ok_or(Error::Invalid("missing audio track"))?;
     let time_base = track.time_base();
     let params = track.parameters();
     let codec = match params.id() {
@@ -99,9 +83,12 @@ pub fn analyze(path: &Path, cancel: Arc<AtomicBool>) -> Result<Report, Error> {
         time_base,
         &mut audio,
         &cancel,
-        |samples| {
+        |chunk| {
             let t = Instant::now();
-            detector.consume(samples)?;
+            match chunk {
+                audio::Chunk::Samples(samples) => detector.consume(samples)?,
+                audio::Chunk::Boundary(next) => detector.discontinuity(next)?,
+            }
             cost += t.elapsed();
             Ok(())
         },
@@ -109,13 +96,18 @@ pub fn analyze(path: &Path, cancel: Arc<AtomicBool>) -> Result<Report, Error> {
     if cancel.load(Ordering::Relaxed) {
         return Err(Error::Cancelled);
     }
-    result?;
+    let origin_pts = result?;
     let decode = start.elapsed() - probe - cost;
     let analysis = detector.finish()?;
+    selection.validate(&input)?;
+    source.verify()?;
     Ok(Report {
         analysis,
         stream,
+        video: selection.video_index(),
         decoder,
+        origin_pts,
+        time_base: (time_base.0, time_base.1),
         probe,
         decode,
         detector: cost,

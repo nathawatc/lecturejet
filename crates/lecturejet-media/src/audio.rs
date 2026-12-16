@@ -12,11 +12,14 @@ const AGAIN: ff::Error = ff::Error::Other {
     errno: ff::error::EAGAIN,
 };
 
-// Gate 0 qualifies contiguous tracks only. Compare against the first PTS,
-// not a sum of rounded packet durations (notably for millisecond WebM ticks).
+pub enum Chunk<'a> {
+    Samples(&'a [f32]),
+    Boundary(u64),
+}
 #[derive(Default)]
 struct Pcm {
     first: Option<i64>,
+    segment: i64,
     samples: i128,
     format: Option<(Sample, ChannelLayout, u32)>,
     swr: Option<Context>,
@@ -24,7 +27,28 @@ struct Pcm {
 }
 
 impl Pcm {
-    fn normalize<'a>(&'a mut self, frame: &'a Audio, tb: ff::Rational) -> Result<&'a [f32], Error> {
+    fn drain(
+        &mut self,
+        consume: &mut impl FnMut(Chunk<'_>) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        if let Some(mut swr) = self.swr.take() {
+            loop {
+                let tail = native::convert(&mut swr, None, &mut self.buffer)?;
+                if tail.is_empty() {
+                    break;
+                }
+                consume(Chunk::Samples(tail))?;
+            }
+        }
+        Ok(())
+    }
+
+    fn normalize(
+        &mut self,
+        frame: &Audio,
+        tb: ff::Rational,
+        consume: &mut impl FnMut(Chunk<'_>) -> Result<(), Error>,
+    ) -> Result<(), Error> {
         let rate = frame.rate();
         let layout = frame.channel_layout();
         let format = frame.format();
@@ -41,11 +65,29 @@ impl Pcm {
             .timestamp()
             .or_else(|| frame.pts())
             .ok_or(Error::Invalid("missing audio timestamp"))?;
+        if self.first.is_none() {
+            self.segment = pts;
+        }
         let first = *self.first.get_or_insert(pts);
+        // Anchor each segment to its first PTS. Two rounded timestamps can
+        // differ by less than one tick; a full tick is a real discontinuity.
         let tick = i128::from(tb.0) * i128::from(rate);
-        let delta = (i128::from(pts) - i128::from(first)) * tick - self.samples * i128::from(tb.1);
-        if delta.abs() > tick {
-            return Err(Error::Invalid("discontinuous audio timestamps"));
+        let den = i128::from(tb.1);
+        let delta = (i128::from(pts) - i128::from(self.segment)) * tick - self.samples * den;
+        if delta <= -tick {
+            return Err(Error::Invalid("overlapping audio timestamps"));
+        }
+        if delta >= tick {
+            self.drain(consume)?;
+            let scaled =
+                (i128::from(pts) - i128::from(first)) * i128::from(tb.0) * i128::from(RATE);
+            // Round a gap endpoint up so the detector never starts before it.
+            let next = u64::try_from((scaled + den - 1) / den)
+                .map_err(|_| Error::Invalid("audio timestamp overflow"))?;
+            consume(Chunk::Boundary(next))?;
+            self.segment = pts;
+            self.samples = 0;
+            self.format = None;
         }
         self.samples += frame.samples() as i128;
         let spec = (format, layout, rate);
@@ -66,10 +108,11 @@ impl Pcm {
                 )?);
             }
         }
-        match &mut self.swr {
-            Some(swr) => native::convert(swr, Some(frame), &mut self.buffer),
-            None => Ok(frame.plane::<f32>(0)),
-        }
+        let samples = match &mut self.swr {
+            Some(swr) => native::convert(swr, Some(frame), &mut self.buffer)?,
+            None => frame.plane::<f32>(0),
+        };
+        consume(Chunk::Samples(samples))
     }
 }
 
@@ -79,8 +122,8 @@ pub fn decode(
     tb: ff::Rational,
     decoder: &mut ff::decoder::Audio,
     cancel: &AtomicBool,
-    mut consume: impl FnMut(&[f32]) -> Result<(), Error>,
-) -> Result<(), Error> {
+    mut consume: impl FnMut(Chunk<'_>) -> Result<(), Error>,
+) -> Result<i64, Error> {
     let mut packet = ff::Packet::empty();
     let mut frame = native::frame()?;
     let mut pcm = Pcm::default();
@@ -126,23 +169,15 @@ pub fn decode(
             }
             match decoder.receive_frame(&mut frame) {
                 Ok(()) => {
-                    consume(pcm.normalize(&frame, tb)?)?;
+                    pcm.normalize(&frame, tb, &mut consume)?;
                     progress = true;
                 }
                 Err(AGAIN) if retry && progress => break,
                 Err(AGAIN) if !retry && !eof => break,
                 Err(AGAIN) => return Err(Error::Invalid("audio decoder stalled")),
                 Err(ff::Error::Eof) if eof && !retry => {
-                    if let Some(swr) = &mut pcm.swr {
-                        loop {
-                            let tail = native::convert(swr, None, &mut pcm.buffer)?;
-                            if tail.is_empty() {
-                                break;
-                            }
-                            consume(tail)?;
-                        }
-                    }
-                    return Ok(());
+                    pcm.drain(&mut consume)?;
+                    return pcm.first.ok_or(Error::Invalid("no decoded audio frames"));
                 }
                 Err(e) => return Err(e.into()),
             }

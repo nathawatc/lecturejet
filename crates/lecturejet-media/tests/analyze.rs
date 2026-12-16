@@ -1,0 +1,118 @@
+use lecturejet_media::analyze;
+use std::{fs, path::Path, process::Command};
+
+fn fixture(path: &Path, args: &[&str]) {
+    let output = Command::new("ffmpeg")
+        .args(["-nostdin", "-v", "error"])
+        .args(args)
+        .arg(path)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn non_default_track_resamples_and_drains() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("two.mp4");
+    fixture(
+        &path,
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=d=2:r=48000",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=d=1:r=44100,apad=pad_dur=1",
+            "-map",
+            "0:a",
+            "-map",
+            "1:a",
+            "-c:a",
+            "aac",
+        ],
+    );
+    let first = analyze(&path, None, Default::default()).unwrap();
+    assert_eq!(first.stream, 0);
+    assert_eq!(first.analysis.removed(), 0);
+    let second = analyze(&path, Some(1), Default::default()).unwrap();
+    assert_eq!(second.decoder, "aac");
+    assert_eq!(second.origin_pts, 0);
+    assert_eq!(second.analysis.samples(), 96_000);
+    assert_eq!(second.analysis.cuts().len(), 1);
+    assert_eq!(second.analysis.cuts()[0], 55_200..88_800);
+    assert!(analyze(&path, Some(2), Default::default()).is_err());
+}
+
+#[test]
+fn unobserved_time_is_not_quiet_pcm() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("gap.mkv");
+    fixture(
+        &path,
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            r"sine=d=3:r=48000,asetnsamples=n=480,aselect=not(between(t\,1\,1.99))",
+            "-c:a",
+            "pcm_s16le",
+        ],
+    );
+    let report = analyze(&path, None, Default::default()).unwrap();
+    assert_eq!(report.analysis.extent(), 144_000);
+    assert_eq!(report.analysis.samples(), 96_000);
+    assert_eq!(report.analysis.removed(), 0);
+}
+
+#[test]
+fn transport_stream_preserves_offset() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("offset.ts");
+    fixture(
+        &path,
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=d=3:r=48000",
+            "-c:a",
+            "aac",
+            "-muxdelay",
+            "0.7",
+        ],
+    );
+    let report = analyze(&path, None, Default::default()).unwrap();
+    assert_eq!(report.time_base, (1, 90_000));
+    assert_eq!(report.origin_pts, 126_000);
+}
+
+#[test]
+fn reject_playlists_and_damaged_input() {
+    let dir = tempfile::tempdir().unwrap();
+    let wav = dir.path().join("track.wav");
+    fixture(&wav, &["-f", "lavfi", "-i", "sine=d=2:r=48000", "-ac", "2"]);
+    assert_eq!(
+        analyze(&wav, None, Default::default())
+            .unwrap()
+            .analysis
+            .samples(),
+        96_000
+    );
+    let list = dir.path().join("list.ffconcat");
+    fs::write(&list, "ffconcat version 1.0\nfile track.wav\n").unwrap();
+    assert!(analyze(&list, None, Default::default()).is_err());
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&wav)
+        .unwrap()
+        .set_len(17_001)
+        .unwrap();
+    assert!(analyze(&wav, None, Default::default()).is_err());
+}
