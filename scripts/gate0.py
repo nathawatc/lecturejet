@@ -19,9 +19,10 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-GO = ROOT / "build/lecturejet"
+BASELINE = ROOT / "build/go-baseline"
+GO = BASELINE / "lecturejet"
+ORACLE = BASELINE / "gate0_oracle"
 RUST = ROOT / "target/release/lecturejet"
-ORACLE = ROOT / "scripts/gate0_oracle.go"
 STAGES = ("probe_us", "decode_us", "detector_us")
 RATE = 48000
 
@@ -53,6 +54,14 @@ def snapshot():
             except OSError:
                 pass
     return state
+
+
+def require_baseline(parser):
+    for binary in (GO, ORACLE):
+        if not binary.is_file() or not os.access(binary, os.X_OK):
+            parser.error(
+                f"missing executable {binary}; run scripts/build_go_baseline.sh"
+            )
 
 
 def host():
@@ -319,25 +328,18 @@ def main():
         parser.error("requires Linux and at least seven measured pairs")
     if not all(p.is_file() for p in [args.lecture, *args.additional]):
         parser.error("supply a local lecture file")
-    for binary in (GO, RUST):
-        if not binary.is_file() or not os.access(binary, os.X_OK):
-            parser.error(f"build the executable first: {binary}")
+    require_baseline(parser)
+    if not RUST.is_file() or not os.access(RUST, os.X_OK):
+        parser.error(f"build the executable first: {RUST}")
     out = args.out.absolute()
     out.mkdir(mode=0o700, parents=True, exist_ok=False)
     print(f"Evidence: {out}", flush=True)
-    oracle = out / "oracle"
-    subprocess.run(
-        ["go", "build", "-o", oracle, ORACLE],
-        cwd=ROOT,
-        check=True,
-        env={**os.environ, "GOCACHE": "/tmp/go-cache"},
-    )
+
     artifacts = {
         str(p): sha256(p)
         for p in (
             GO,
             RUST,
-            oracle,
             ORACLE,
             ROOT / "Cargo.lock",
             Path(__file__).resolve(),
@@ -363,7 +365,7 @@ def main():
     save(out / "report.json", report)
     for name, case in report["fixtures"].items():
         print(f"{name}: {case['duration_s']:.3f}s source", flush=True)
-        result = benchmark(out / name, case, oracle, args.runs)
+        result = benchmark(out / name, case, ORACLE, args.runs)
         results[name] = result
         save(out / "report.json", report)
         for engine, row in result["median"].items():

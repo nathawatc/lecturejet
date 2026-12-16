@@ -93,9 +93,8 @@ def main():
     starts = [s * RATE for s in args.starts]
     source = args.source.resolve(strict=True)
     out = args.out.resolve()
+    gate0.require_baseline(parser)
     out.mkdir(mode=0o700)
-    oracle = out / "oracle"
-    subprocess.run(["go", "build", "-o", oracle, "scripts/gate0_oracle.go"], check=True)
     commands = {
         "control": [
             "ffmpeg",
@@ -114,7 +113,7 @@ def main():
             "f32le",
             "pipe:1",
         ],
-        "go": [oracle, source, "--listen"],
+        "go": [gate0.ORACLE, source, "--listen"],
         "rust": ["target/release/examples/listen", source],
     }
     total = None
@@ -151,7 +150,7 @@ def main():
             write_clip(out / f"{prefix}-cut.wav", part, start, cuts)
 
     if args.benchmark:
-        paths = [source, gate0.GO, gate0.RUST, gate0.ROOT / "Cargo.lock"]
+        paths = [source, gate0.GO, gate0.ORACLE, gate0.RUST, gate0.ROOT / "Cargo.lock"]
         hashes = {str(p): gate0.sha256(p) for p in paths}
         report = {
             "observed_s": total / RATE,
