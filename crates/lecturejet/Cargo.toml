@@ -12,3 +12,8 @@ lecturejet-media.workspace = true
 lecturejet-core.workspace = true
 clap = { version = "4", features = ["derive"] }
 signal-hook = "0.4"
+rustix = { version = "1", features = ["fs", "rand"] }
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile = "3"

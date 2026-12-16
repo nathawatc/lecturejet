@@ -296,7 +296,10 @@ dependencies = [
  "clap",
  "lecturejet-core",
  "lecturejet-media",
+ "rustix",
  "signal-hook",
+ "tempfile",
+ "thiserror",
 ]
 
 [[package]]

@@ -1,3 +1,5 @@
+mod publication;
+mod workflow;
 use clap::{Parser, Subcommand};
 use lecturejet_core::RATE;
 use signal_hook::{
@@ -12,7 +14,7 @@ use std::{
 };
 
 #[derive(Parser)]
-#[command(about = "Analyze recorded lectures for long silences")]
+#[command(about = "Remove long silences from recorded lectures")]
 struct Args {
     #[command(subcommand)]
     command: Command,
@@ -20,6 +22,7 @@ struct Args {
 
 #[derive(Subcommand)]
 enum Command {
+    Render(workflow::Render),
     Analyze {
         input: PathBuf,
         /// Absolute container stream index.
@@ -27,19 +30,14 @@ enum Command {
         audio_stream: Option<usize>,
         #[arg(long)]
         dump_cuts: bool,
-        /// Use the built-in nnnoiseless 0.5.2 model (speech review pending).
+        /// Use the built-in nnnoiseless 0.5.2 model.
         #[arg(long)]
         rnnoise: bool,
     },
 }
 
 fn main() -> ExitCode {
-    let Command::Analyze {
-        input,
-        audio_stream,
-        dump_cuts,
-        rnnoise,
-    } = Args::parse().command;
+    let command = Args::parse().command;
     let cancel = Arc::new(AtomicBool::new(false));
     for signal in [SIGINT, SIGTERM] {
         if let Err(e) = flag::register(signal, cancel.clone()) {
@@ -47,6 +45,15 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     }
+    let (input, audio_stream, dump_cuts, rnnoise) = match command {
+        Command::Render(args) => return workflow::render(args, cancel),
+        Command::Analyze {
+            input,
+            audio_stream,
+            dump_cuts,
+            rnnoise,
+        } => (input, audio_stream, dump_cuts, rnnoise),
+    };
     let start = Instant::now();
     let report =
         match lecturejet_media::analyze_with_pcm(&input, audio_stream, rnnoise, cancel, |_| Ok(()))
