@@ -1,0 +1,13 @@
+[package]
+name = "lecturejet"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+lecturejet-media.workspace = true
+lecturejet-core.workspace = true
+clap = { version = "4", features = ["derive"] }

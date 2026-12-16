@@ -1,0 +1,11 @@
+[package]
+name = "lecturejet-core"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+thiserror.workspace = true
