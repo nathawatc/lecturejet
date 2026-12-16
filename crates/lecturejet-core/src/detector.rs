@@ -94,7 +94,7 @@ pub struct Detector {
     position: u64,
     cuts: Vec<SampleSpan>,
     pending: usize,
-    energy: f64,
+    energy: [f64; 4],
     quiet: Option<u64>,
     speech: bool,
 }
@@ -117,13 +117,25 @@ impl Detector {
         }
         while !pcm.is_empty() {
             let (part, rest) = pcm.split_at(pcm.len().min(WINDOW - self.pending));
-            // Preserve summation order even when a decoder splits a window.
-            for &sample in part {
-                let x = f64::from(sample);
-                self.energy += x * x;
+            // Independent sums avoid a 480-add dependency chain. Assign samples
+            // by window position, not by the start of the decoder buffer.
+            let prefix = part
+                .len()
+                .min(self.pending.next_multiple_of(4) - self.pending);
+            for (i, &sample) in part[..prefix].iter().enumerate() {
+                self.energy[(self.pending + i) % 4] += f64::from(sample).powi(2);
+            }
+            let (groups, tail) = part[prefix..].as_chunks::<4>();
+            for group in groups {
+                for (sum, &sample) in self.energy.iter_mut().zip(group) {
+                    *sum += f64::from(sample).powi(2);
+                }
+            }
+            for (sum, &sample) in self.energy.iter_mut().zip(tail) {
+                *sum += f64::from(sample).powi(2);
             }
             // Even 480 squared f32::MAX values fit in f64. NaN/Inf cannot cancel.
-            if !self.energy.is_finite() {
+            if !self.energy.iter().sum::<f64>().is_finite() {
                 return Err(AnalysisError::NonFinite);
             }
             self.pending += part.len();
@@ -139,13 +151,13 @@ impl Detector {
 
     fn window(&mut self) -> Result<(), AnalysisError> {
         let start = self.position - self.pending as u64;
-        if self.energy / (self.pending as f64) < self.policy.threshold_squared {
+        if self.energy.iter().sum::<f64>() / (self.pending as f64) < self.policy.threshold_squared {
             self.quiet.get_or_insert(start);
         } else {
             self.speech = true;
             self.end_run(start)?;
         }
-        self.energy = 0.0;
+        self.energy = [0.0; 4];
         self.pending = 0;
         Ok(())
     }
