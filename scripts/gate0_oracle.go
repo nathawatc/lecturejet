@@ -5,11 +5,13 @@ package main
 
 import (
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"os"
 
 	"codeberg.org/nathawat/lecturejet/internal/analyze"
+	"codeberg.org/nathawat/lecturejet/internal/audio"
 	"codeberg.org/nathawat/lecturejet/internal/config"
 	"codeberg.org/nathawat/lecturejet/internal/media"
 	"codeberg.org/nathawat/lecturejet/internal/timeline"
@@ -35,12 +37,22 @@ func finish(d *analyze.Detector, samples int64) result {
 	return r
 }
 
-func run(path string) error {
+func run(path string, listening bool) error {
 	cfg := config.Default()
 	if cfg.AnalysisSampleRate() != rate || cfg.Silence.WindowMS != 10 || cfg.Noise.Enabled {
 		return fmt.Errorf("expected 48 kHz, 10 ms windows and RNNoise off")
 	}
-	decoder, err := media.OpenAudio(context.Background(), path, 1, false, cfg.NoiseStrength(), "")
+	var model *audio.ModelHandle
+	if listening {
+		var err error
+		model, err = audio.OpenEmbeddedModel()
+		if err != nil {
+			return err
+		}
+		defer model.Close()
+		cfg.Noise.Enabled = true
+	}
+	decoder, err := media.OpenAudio(context.Background(), path, 1, listening, cfg.NoiseStrength(), model.Path())
 	if err != nil {
 		return err
 	}
@@ -76,6 +88,11 @@ func run(path string) error {
 		if start != samples {
 			return fmt.Errorf("non-contiguous decoder offset %d, expected %d", start, samples)
 		}
+		if listening {
+			if err := binary.Write(os.Stdout, binary.LittleEndian, buf[pending:pending+n]); err != nil {
+				return err
+			}
+		}
 		consume(original, buf[pending:pending+n], start)
 		full := (pending + n) / window * window
 		consume(global, buf[:full], start-int64(pending))
@@ -86,18 +103,23 @@ func run(path string) error {
 		return fmt.Errorf("no decoded samples")
 	}
 	consume(global, buf[:pending], samples-int64(pending))
-	return json.NewEncoder(os.Stdout).Encode(map[string]any{
+	output := os.Stdout
+	if listening {
+		output = os.Stderr
+	}
+	return json.NewEncoder(output).Encode(map[string]any{
 		"samples": samples, "silence": cfg.Silence,
 		"global": finish(global, samples), "original": finish(original, samples),
 	})
 }
 
 func main() {
-	if len(os.Args) != 2 {
-		fmt.Fprintln(os.Stderr, "usage: gate0_oracle PATH")
+	listening := len(os.Args) == 3 && os.Args[2] == "--listen"
+	if len(os.Args) != 2 && !listening {
+		fmt.Fprintln(os.Stderr, "usage: gate0_oracle PATH [--listen] (RNNoise f32le on stdout, cuts on stderr)")
 		os.Exit(2)
 	}
-	if err := run(os.Args[1]); err != nil {
+	if err := run(os.Args[1], listening); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}

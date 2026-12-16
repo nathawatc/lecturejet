@@ -261,12 +261,21 @@ def benchmark(folder, case, oracle, rounds):
         "before": snapshot(),
         "runs": [],
     }
+    measure(report, folder, path, rounds)
+    for record in report["runs"]:
+        if record["engine"] == "rust":
+            check(f"{record['round']:02d}-rust", record["rust"])
+    return report
+
+
+def measure(report, folder, path, rounds, *flags):
+    seconds = report["observed_s"]
     order = [("go", GO), ("rust", RUST)]
     for i in range(rounds + 1):
         # One warm-up per executable, then AB, BA, AB, ... measured pairs.
         for name, binary in order if i == 0 or i % 2 else reversed(order):
             label = f"{i:02d}-{name}"
-            record = run(folder / label, [binary, "analyze", path])
+            record = run(folder / label, [binary, "analyze", path, *flags])
             record.update(
                 engine=name,
                 round=i,
@@ -275,7 +284,6 @@ def benchmark(folder, case, oracle, rounds):
             )
             if name == "rust":
                 fields, _ = rust_output(folder / f"{label}.stdout")
-                check(label, fields)
                 record["rust"] = fields
             report["runs"].append(record)
     report["after"] = snapshot()
@@ -292,7 +300,6 @@ def benchmark(folder, case, oracle, rounds):
             )
     report["median"] = medians
     report["rust_over_go"] = medians["rust"]["wall_ns"] / medians["go"]["wall_ns"]
-    return report
 
 
 def main():
