@@ -20,6 +20,7 @@ pub struct Receipt {
     pub resident: bool,
     pub report: Report,
     pub frames: u64,
+    pub video_seeks: u64,
     pub samples: u64,
 }
 
@@ -214,6 +215,7 @@ fn render_impl<const SEEK: bool>(
         next = video.next_packet()?;
     }
     let samples = audio.sent;
+    let video_seeks = video.seeks();
     drop((video, audio, input));
     let identity = mux.finish()?;
     if let Some(file) = verify {
@@ -226,6 +228,7 @@ fn render_impl<const SEEK: bool>(
         resident,
         report,
         frames,
+        video_seeks,
         samples,
     })
 }

@@ -5,21 +5,12 @@ use std::{cell::RefCell, fs::File, path::Path, process::Command};
 
 #[derive(Default)]
 struct Trace {
-    seeks: usize,
     images: Vec<(i64, i64, i64, Vec<u8>)>,
     samples: Vec<u32>,
 }
 
 thread_local! {
     static TRACE: RefCell<Option<Trace>> = const { RefCell::new(None) };
-}
-
-pub(super) fn observe_seek() {
-    TRACE.with_borrow_mut(|trace| {
-        if let Some(t) = trace {
-            t.seeks += 1;
-        }
-    });
 }
 
 pub(crate) fn observe_pcm(pcm: &[f32]) {
@@ -108,7 +99,7 @@ fn fixture(input: &Path, gop: &str, open: bool) {
         "-x264-params", &params, "-c:a", "alac"]).arg(input));
 }
 
-fn differential(gop: &str, expected_seeks: usize) {
+fn differential(gop: &str, expected_seeks: u64) {
     let dir = tempfile::tempdir().unwrap();
     let input = dir.path().join("source.mp4");
     fixture(&input, gop, false);
@@ -116,8 +107,8 @@ fn differential(gop: &str, expected_seeks: usize) {
     let b = dir.path().join("optimized.mkv");
     let (linear, reference) = attempt(&input, &a, false).unwrap();
     let (optimized, actual) = attempt(&input, &b, true).unwrap();
-    assert_eq!(reference.seeks, 0);
-    assert_eq!(actual.seeks, expected_seeks);
+    assert_eq!(linear.video_seeks, 0);
+    assert_eq!(optimized.video_seeks, expected_seeks);
     assert_eq!(linear.report.analysis.cuts().len(), 3);
     assert_eq!(
         linear.report.analysis.cuts(),

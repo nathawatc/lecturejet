@@ -135,6 +135,9 @@ pub(crate) struct Video<'a> {
 }
 
 impl<'a> Video<'a> {
+    pub(crate) fn seeks(&self) -> u64 {
+        self.source.seeks
+    }
     pub(crate) fn new(
         input: ff::format::context::Input,
         index: usize,

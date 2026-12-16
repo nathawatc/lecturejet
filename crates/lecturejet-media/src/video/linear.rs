@@ -62,6 +62,7 @@ pub(super) struct Linear<'a> {
     lookahead: Frame,
     next_pts: Option<i64>,
     gaps: Option<seek::Gaps>,
+    pub seeks: u64,
 }
 
 impl<'a> Linear<'a> {
@@ -96,6 +97,7 @@ impl<'a> Linear<'a> {
         pending.set_packet_time_base(tb);
         let decoder = pending.open_as(codec)?.video()?;
         let mut linear = Self {
+            seeks: 0,
             gaps: (seek && device.is_none() && adapter::seekable_avc(&input, index))
                 .then(seek::Gaps::default),
             input,
@@ -181,8 +183,7 @@ impl<'a> Linear<'a> {
         {
             return Err(Error::Invalid("unverified video seek landing"));
         }
-        #[cfg(test)]
-        super::seek_tests::observe_seek();
+        self.seeks += 1;
         Ok(())
     }
 
