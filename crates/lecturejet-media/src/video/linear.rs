@@ -1,4 +1,4 @@
-use super::{AGAIN, CLOCK, Frame};
+use super::{AGAIN, CLOCK, Frame, adapter, seek};
 use crate::{Error, ff, native};
 use lecturejet_core::{EditPlan, TimeBase};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -61,6 +61,7 @@ pub(super) struct Linear<'a> {
     pub frame: Frame,
     lookahead: Frame,
     next_pts: Option<i64>,
+    gaps: Option<seek::Gaps>,
 }
 
 impl<'a> Linear<'a> {
@@ -70,6 +71,7 @@ impl<'a> Linear<'a> {
         plan: &'a EditPlan,
         audio_origin: i64,
         device: Option<&crate::hw::Device>,
+        seek: bool,
         cancel: &AtomicBool,
     ) -> Result<Self, Error> {
         let stream = input
@@ -94,6 +96,8 @@ impl<'a> Linear<'a> {
         pending.set_packet_time_base(tb);
         let decoder = pending.open_as(codec)?.video()?;
         let mut linear = Self {
+            gaps: (seek && device.is_none() && adapter::seekable_avc(&input, index))
+                .then(seek::Gaps::default),
             input,
             index,
             decoder,
@@ -114,6 +118,22 @@ impl<'a> Linear<'a> {
 
     pub fn advance(&mut self, cancel: &AtomicBool) -> Result<Option<Display>, Error> {
         while let Some(pts) = self.next_pts {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(Error::Cancelled);
+            }
+            if let Some(gaps) = &mut self.gaps
+                && let Some(target) = gaps.target(
+                    self.timeline.plan,
+                    self.timeline.audio_origin,
+                    self.timeline.source,
+                    pts,
+                    &mut self.input,
+                    self.index,
+                )
+            {
+                self.restart(pts, target, cancel)?;
+                continue;
+            }
             std::mem::swap(&mut self.frame, &mut self.lookahead);
             self.next_pts = self.decode(cancel)?;
             if let Some(display) =
@@ -124,6 +144,46 @@ impl<'a> Linear<'a> {
             }
         }
         Ok(None)
+    }
+
+    fn restart(&mut self, prior: i64, target: i64, cancel: &AtomicBool) -> Result<(), Error> {
+        // Even a failed native seek may have moved the cursor. All failures
+        // from here abort this attempt, never resume with stale lookahead.
+        native::check_io(&self.input)?;
+        let result = adapter::seek_backward(&mut self.input, self.index, target);
+        if cancel.load(Ordering::Relaxed) {
+            return Err(Error::Cancelled);
+        }
+        result?;
+        self.decoder.flush();
+        self.draining = false;
+        self.next_pts = None;
+        self.frame = adapter::empty()?;
+        self.lookahead = adapter::empty()?;
+        native::release(&mut self.packet);
+        if !self.read_packet(cancel)?
+            || !self.packet.is_key()
+            || !self.packet.data().is_some_and(seek::idr)
+        {
+            return Err(Error::Invalid("video seek did not land on an IDR"));
+        }
+        let pts = self
+            .packet
+            .pts()
+            .filter(|&t| prior < t && t <= target)
+            .ok_or(Error::Invalid("insufficient video seek preroll"))?;
+        self.decoder.send_packet(&self.packet)?;
+        native::release(&mut self.packet);
+        self.next_pts = self.decode(cancel)?;
+        if self.next_pts != Some(pts)
+            || !self.lookahead.is_key()
+            || self.lookahead.pts() != Some(pts)
+        {
+            return Err(Error::Invalid("unverified video seek landing"));
+        }
+        #[cfg(test)]
+        super::seek_tests::observe_seek();
+        Ok(())
     }
 
     fn decode(&mut self, cancel: &AtomicBool) -> Result<Option<i64>, Error> {
@@ -149,30 +209,36 @@ impl<'a> Linear<'a> {
             }
             // Receive first: after EAGAIN the codec must accept input. Never
             // advance the demuxer over an unaccepted packet or ignore a failure.
-            loop {
-                if cancel.load(Ordering::Relaxed) {
-                    return Err(Error::Cancelled);
+            if self.read_packet(cancel)? {
+                self.decoder.send_packet(&self.packet)?;
+                native::release(&mut self.packet);
+            } else {
+                self.decoder.send_eof()?;
+                self.draining = true;
+            }
+        }
+    }
+
+    fn read_packet(&mut self, cancel: &AtomicBool) -> Result<bool, Error> {
+        loop {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(Error::Cancelled);
+            }
+            let result = self.packet.read(&mut self.input);
+            if cancel.load(Ordering::Relaxed) {
+                return Err(Error::Cancelled);
+            }
+            match result {
+                Ok(()) if self.packet.stream() != self.index => native::release(&mut self.packet),
+                Ok(()) if self.packet.is_corrupt() => {
+                    return Err(Error::Invalid("corrupt video packet"));
                 }
-                match self.packet.read(&mut self.input) {
-                    Ok(()) if self.packet.stream() != self.index => {
-                        native::release(&mut self.packet)
-                    }
-                    Ok(()) if self.packet.is_corrupt() => {
-                        return Err(Error::Invalid("corrupt video packet"));
-                    }
-                    Ok(()) => {
-                        self.decoder.send_packet(&self.packet)?;
-                        native::release(&mut self.packet);
-                        break;
-                    }
-                    Err(ff::Error::Eof) => {
-                        native::check_io(&self.input)?;
-                        self.decoder.send_eof()?;
-                        self.draining = true;
-                        break;
-                    }
-                    Err(e) => return Err(e.into()),
+                Ok(()) => return Ok(true),
+                Err(ff::Error::Eof) => {
+                    native::check_io(&self.input)?;
+                    return Ok(false);
                 }
+                Err(e) => return Err(e.into()),
             }
         }
     }

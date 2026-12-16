@@ -2,6 +2,59 @@ use super::Frame;
 use crate::{Error, ff};
 use ff::{ffi, software::scaling};
 
+use ff::format::context::Input;
+
+// Only AVC with out-of-band configuration and four-byte NAL lengths. The
+// stream and its extradata are borrowed from this live demuxer, never cached.
+pub(super) fn seekable_avc(input: &Input, index: usize) -> bool {
+    let Some(stream) = input.stream(index) else {
+        return false;
+    };
+    let params = stream.parameters();
+    if !input.format().name().split(',').any(|name| name == "mov")
+        || params.id() != ff::codec::Id::H264
+    {
+        return false;
+    }
+    unsafe {
+        let p = &*params.as_ptr();
+        let io = (*input.as_ptr()).pb;
+        !io.is_null()
+            && (*io).seekable & ffi::AVIO_SEEKABLE_NORMAL != 0
+            && p.codec_tag == u32::from_le_bytes(*b"avc1")
+            && p.extradata_size >= 7
+            && !p.extradata.is_null()
+            && *p.extradata == 1
+            && *p.extradata.add(4) & 3 == 3
+    }
+}
+
+pub(super) fn backward_key(input: &mut Input, index: usize, target: i64) -> Option<i64> {
+    let mut stream = input.stream_mut(index)?;
+    // Index entries can be invalidated by the next demux call. Copy only DTS.
+    unsafe {
+        let entry = ffi::avformat_index_get_entry_from_timestamp(
+            stream.as_mut_ptr(),
+            target,
+            ffi::AVSEEK_FLAG_BACKWARD,
+        )
+        .as_ref()?;
+        (entry.flags() == ffi::AVINDEX_KEYFRAME && entry.timestamp != ffi::AV_NOPTS_VALUE)
+            .then_some(entry.timestamp)
+    }
+}
+
+pub(super) fn seek_backward(input: &mut Input, index: usize, target: i64) -> Result<(), Error> {
+    let index = i32::try_from(index).map_err(|_| Error::Invalid("video stream index overflow"))?;
+    // Exclusive video demuxer; target is in this stream's native time base.
+    let status =
+        unsafe { ffi::av_seek_frame(input.as_mut_ptr(), index, target, ffi::AVSEEK_FLAG_BACKWARD) };
+    if status < 0 {
+        return Err(ff::Error::from(status).into());
+    }
+    crate::native::check_io(input)
+}
+
 pub(super) fn empty() -> Result<Frame, Error> {
     let frame = Frame::empty();
     // The binding does not check av_frame_alloc before accessing fields.

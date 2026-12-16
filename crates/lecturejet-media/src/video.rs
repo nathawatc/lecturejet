@@ -1,4 +1,4 @@
-//! Linear reference. Fixed even-sized progressive video at source dimensions.
+//! Shared linear and opt-in seeking pipeline. Fixed even-sized progressive video at source dimensions.
 //! VAAPI: NV12, CQP 28, one reference, no B frames, async depth 4, ~4 s GOP.
 //! Software: YUV420P, one thread, 120-frame GOP, no B frames or alt refs.
 //! x264: veryfast CRF 20, no lookahead (avoid zerolatency's force-cfr).
@@ -9,6 +9,9 @@
 #[allow(unsafe_code)]
 mod adapter;
 mod linear;
+mod seek;
+#[cfg(test)]
+pub(crate) mod seek_tests;
 
 use crate::{Error, ff, hw, native};
 use ff::{encoder::video::Encoder, format::Pixel, frame::Video as Frame, software::scaling};
@@ -35,6 +38,7 @@ pub(crate) struct Config<'a> {
     pub(crate) encoder_name: &'a str,
     pub(crate) device: Option<&'a Path>,
     pub(crate) hardware_decode: bool,
+    pub(crate) seek: bool,
 }
 
 enum Feed {
@@ -161,7 +165,15 @@ impl<'a> Video<'a> {
             None
         };
         let rate_hint = input.stream(index).map(|stream| stream.avg_frame_rate());
-        let mut source = Linear::new(input, index, plan, audio_origin, decoder_device, &cancel)?;
+        let mut source = Linear::new(
+            input,
+            index,
+            plan,
+            audio_origin,
+            decoder_device,
+            config.seek,
+            &cancel,
+        )?;
         let first = source
             .advance(&cancel)?
             .ok_or(Error::Invalid("no retained video frames"))?;
@@ -257,6 +269,8 @@ impl<'a> Video<'a> {
             if self.source.frame.is_interlaced() {
                 return Err(Error::Invalid("interlaced video unsupported"));
             }
+            #[cfg(test)]
+            seek_tests::observe_video(&self.source.frame, display.pts, display.duration);
             let frame = self.feed.prepare(&mut self.source.frame, &display)?;
             self.encoder.send_frame(frame)?;
             self.submitted.push_back(display);

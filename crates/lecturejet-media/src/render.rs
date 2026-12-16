@@ -66,6 +66,34 @@ pub fn render(
     profile: Profile,
     options: AnalyzeOptions,
     cancel: Arc<AtomicBool>,
+    progress: impl FnMut(bool, u64, Option<u64>, usize),
+) -> Result<Receipt, Error> {
+    render_impl::<false>(path, pinned, writer, profile, options, cancel, progress)
+}
+
+impl Receipt {
+    /// Experimental counterpart of `render`. Only eligible video gaps are sought;
+    /// audio stays continuous. Discard the staged file on any error.
+    pub fn render_with_video_seeking(
+        path: &Path,
+        pinned: &File,
+        writer: File,
+        profile: Profile,
+        options: AnalyzeOptions,
+        cancel: Arc<AtomicBool>,
+        progress: impl FnMut(bool, u64, Option<u64>, usize),
+    ) -> Result<Self, Error> {
+        render_impl::<true>(path, pinned, writer, profile, options, cancel, progress)
+    }
+}
+
+fn render_impl<const SEEK: bool>(
+    path: &Path,
+    pinned: &File,
+    writer: File,
+    profile: Profile,
+    options: AnalyzeOptions,
+    cancel: Arc<AtomicBool>,
     mut progress: impl FnMut(bool, u64, Option<u64>, usize),
 ) -> Result<Receipt, Error> {
     let source = Input::pinned(Some(path.to_owned()), pinned.try_clone()?)?;
@@ -104,6 +132,7 @@ pub fn render(
                 encoder_name: candidate.video,
                 device: candidate.device.as_deref(),
                 hardware_decode,
+                seek: SEEK,
             };
             match Video::new(images, index, plan, audio_origin, config, cancel.clone()) {
                 Ok(video) => {
@@ -156,7 +185,11 @@ pub fn render(
         &cancel,
         Instant::now(),
         |chunk| {
-            trim.consume(plan, chunk, &cancel, |pcm| audio.push(pcm, &mut schedule))?;
+            trim.consume(plan, chunk, &cancel, |pcm| {
+                #[cfg(test)]
+                crate::video::seek_tests::observe_pcm(pcm);
+                audio.push(pcm, &mut schedule)
+            })?;
             if trim.position >= next_update {
                 progress(true, trim.position, Some(total), cuts);
                 next_update = trim.position + 4800;
