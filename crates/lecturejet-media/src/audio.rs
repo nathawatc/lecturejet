@@ -97,7 +97,9 @@ impl Pcm {
         let first = *self.first.get_or_insert(pts);
         // Anchor each segment to its first PTS. Two rounded timestamps can
         // differ by less than one tick; a full tick is a real discontinuity.
-        let tick = i128::from(tb.0) * i128::from(rate);
+        // Accumulated samples belong to the segment, not the incoming frame.
+        let segment_rate = self.format.map_or(rate, |(_, _, rate)| rate);
+        let tick = i128::from(tb.0) * i128::from(segment_rate);
         let den = i128::from(tb.1);
         let delta = (i128::from(pts) - i128::from(self.segment)) * tick - self.samples * den;
         if delta <= -tick {
@@ -233,6 +235,74 @@ pub fn decode(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const TB: ff::Rational = ff::Rational(1, RATE as i32);
+
+    fn ten_ms(rate: u32, pts: i64) -> Audio {
+        let mut frame = native::frame().unwrap();
+        frame.set_format(Sample::F32(Type::Packed));
+        frame.set_channel_layout(ChannelLayout::MONO);
+        frame.set_rate(rate);
+        frame.set_samples((rate / 100) as usize);
+        frame.set_pts(Some(pts));
+        native::allocate_pcm(&mut frame).unwrap();
+        frame.data_mut(0).fill(0);
+        frame
+    }
+
+    #[test]
+    fn contiguous_rate_changes_are_format_errors() {
+        for (from, to) in [(48_000, 96_000), (96_000, 48_000)] {
+            let mut pcm = Pcm::default();
+            pcm.normalize(&ten_ms(from, 0), TB, &mut |_| Ok(()))
+                .unwrap();
+            let result = pcm.normalize(&ten_ms(to, 480), TB, &mut |_| {
+                panic!("contiguous rate change produced output")
+            });
+            assert!(matches!(
+                result,
+                Err(Error::Invalid("audio format changed"))
+            ));
+        }
+    }
+
+    #[test]
+    fn gap_drains_previous_rate_before_starting_new_segment() {
+        let mut pcm = Pcm::default();
+        let mut samples = 0;
+        let mut boundaries = Vec::new();
+        let mut consume = |chunk: Chunk<'_>| {
+            match chunk {
+                Chunk::Samples(data) => samples += data.len(),
+                Chunk::Boundary(next) => boundaries.push((samples, next)),
+            }
+            Ok(())
+        };
+        pcm.normalize(&ten_ms(96_000, 0), TB, &mut consume).unwrap();
+        pcm.normalize(&ten_ms(48_000, 481), TB, &mut consume)
+            .unwrap();
+        pcm.normalize(&ten_ms(48_000, 961), TB, &mut consume)
+            .unwrap();
+        pcm.drain(&mut consume).unwrap();
+        assert_eq!(boundaries, [(480, 481)]);
+        assert_eq!(samples, 1440);
+    }
+
+    #[test]
+    fn unchanged_rate_accepts_continuity_and_rejects_one_tick_overlap() {
+        let mut pcm = Pcm::default();
+        for pts in [0, 480] {
+            pcm.normalize(&ten_ms(RATE, pts), TB, &mut |chunk| {
+                assert!(matches!(chunk, Chunk::Samples(data) if data.len() == 480));
+                Ok(())
+            })
+            .unwrap();
+        }
+        assert!(matches!(
+            pcm.normalize(&ten_ms(RATE, 959), TB, &mut |_| Ok(())),
+            Err(Error::Invalid("overlapping audio timestamps"))
+        ));
+    }
 
     #[allow(unsafe_code)]
     fn custom_frame(pts: i64) -> Audio {
