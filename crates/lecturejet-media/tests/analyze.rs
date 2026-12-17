@@ -197,6 +197,88 @@ fn transport_stream_preserves_offset() {
 }
 
 #[test]
+fn only_selected_audio_packet_corruption_aborts_analysis() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tracks.ts");
+    fixture(
+        &path,
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=s=96x64:r=25:d=3",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=d=1:r=48000,apad=pad_dur=2",
+            "-map",
+            "0:v",
+            "-map",
+            "1:a",
+            "-map",
+            "1:a",
+            "-c:v",
+            "libx264",
+            "-c:a",
+            "aac",
+            "-mpegts_start_pid",
+            "256",
+        ],
+    );
+    let clean = analyze(&path, Some(1), Default::default()).unwrap();
+    assert!(!clean.analysis.cuts().is_empty());
+    let bytes = fs::read(&path).unwrap();
+    for stream in [0, 2, 1] {
+        let mut damaged = bytes.clone();
+        // Mark a continuation packet (not the PES header) with the transport
+        // error indicator, leaving the encoded payload and timestamps intact.
+        let mut packets: Vec<_> = damaged
+            .as_chunks_mut::<188>()
+            .0
+            .iter_mut()
+            .filter(|p| {
+                p[1] & 0x40 == 0 && u16::from_be_bytes([p[1], p[2]]) & 0x1fff == 256 + stream
+            })
+            .collect();
+        let middle = packets.len() / 2;
+        packets[middle][1] |= 0x80;
+        fs::write(&path, damaged).unwrap();
+        let probe = Command::new("ffprobe")
+            .args([
+                "-v",
+                "error",
+                "-show_entries",
+                "packet=stream_index,flags",
+                "-of",
+                "csv=p=0",
+            ])
+            .arg(&path)
+            .output()
+            .unwrap();
+        assert!(probe.status.success());
+        let prefix = format!("{stream},");
+        assert!(
+            String::from_utf8_lossy(&probe.stdout)
+                .lines()
+                .any(|line| line.starts_with(&prefix) && line.contains('C')),
+            "expected corrupt packet in stream {stream}"
+        );
+        let result = analyze(&path, Some(1), Default::default());
+        if stream == 1 {
+            assert!(matches!(
+                result,
+                Err(lecturejet_media::Error::Invalid("corrupt audio packet"))
+            ));
+        } else {
+            let report = result.unwrap();
+            assert_eq!(report.origin_pts, clean.origin_pts);
+            assert_eq!(report.time_base, clean.time_base);
+            assert_eq!(report.analysis, clean.analysis);
+        }
+    }
+}
+
+#[test]
 fn reject_playlists_and_damaged_input() {
     let dir = tempfile::tempdir().unwrap();
     let wav = dir.path().join("track.wav");

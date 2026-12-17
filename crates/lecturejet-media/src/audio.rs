@@ -164,10 +164,12 @@ pub fn decode(
         }
         if !retry {
             match packet.read(input) {
-                Ok(()) if packet.is_corrupt() => return Err(Error::Invalid("corrupt packet")),
                 Ok(()) if packet.stream() != stream => {
                     native::release(&mut packet);
                     continue;
+                }
+                Ok(()) if packet.is_corrupt() => {
+                    return Err(Error::Invalid("corrupt audio packet"));
                 }
                 Ok(()) => (),
                 Err(ff::Error::Eof) => {
