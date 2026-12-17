@@ -50,6 +50,9 @@ impl Pcm {
         consume: &mut impl FnMut(Chunk<'_>) -> Result<(), Error>,
     ) -> Result<(), Error> {
         let rate = frame.rate();
+        if native::has_custom_channel_layout(frame) {
+            return Err(Error::Invalid("unsupported custom audio channel layout"));
+        }
         let layout = frame.channel_layout();
         // Older decoders can provide a channel count but no speaker mask.
         let layout = if layout.is_empty() && matches!(frame.channels(), 1 | 2) {
@@ -202,6 +205,49 @@ pub fn decode(
                 }
                 Err(e) => return Err(e.into()),
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[allow(unsafe_code)]
+    fn custom_frame(pts: i64) -> Audio {
+        let mut frame = native::frame().unwrap();
+        // Reversed stereo forces a custom map. Each fresh frame owns its
+        // allocation and frees it on drop.
+        let status = unsafe {
+            ff::ffi::av_channel_layout_from_string(
+                &mut (*frame.as_mut_ptr()).ch_layout,
+                c"FR+FL".as_ptr(),
+            )
+        };
+        assert_eq!(status, 0);
+        frame.set_format(Sample::F32(Type::Packed));
+        frame.set_rate(RATE);
+        frame.set_samples(480);
+        frame.set_pts(Some(pts));
+        native::allocate_pcm(&mut frame).unwrap();
+        frame.data_mut(0).fill(0);
+        frame
+    }
+
+    #[test]
+    fn rejects_consecutive_custom_layouts_before_retention() {
+        let mut pcm = Pcm::default();
+        for frame in [custom_frame(0), custom_frame(480)] {
+            let result = pcm.normalize(&frame, ff::Rational(1, RATE as i32), &mut |_| {
+                panic!("custom layout produced output")
+            });
+            drop(frame);
+            assert!(matches!(
+                result,
+                Err(Error::Invalid("unsupported custom audio channel layout"))
+            ));
+            assert!(pcm.format.is_none() && pcm.swr.is_none());
+            assert!(pcm.first.is_none() && pcm.samples == 0);
         }
     }
 }

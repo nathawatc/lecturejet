@@ -26,6 +26,12 @@ pub fn frame() -> Result<Audio, Error> {
     Ok(frame)
 }
 
+pub fn has_custom_channel_layout(frame: &Audio) -> bool {
+    // Inspect the live frame's order without retaining its map. The legacy
+    // ChannelLayout wrapper exposes only a mask, not the native order.
+    unsafe { (*frame.as_ptr()).ch_layout.order == ffi::AVChannelOrder::AV_CHANNEL_ORDER_CUSTOM }
+}
+
 pub fn allocate_pcm(frame: &mut Audio) -> Result<(), Error> {
     // Newly allocated audio frame with a validated format, layout and frame size.
     let status = unsafe { ffi::av_frame_get_buffer(frame.as_mut_ptr(), 0) };
