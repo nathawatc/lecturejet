@@ -9,6 +9,7 @@ use crate::{
 use lecturejet_core::{Analysis, TimeBase};
 use std::{
     fs::File,
+    os::unix::fs::MetadataExt,
     path::Path,
     sync::{Arc, atomic::AtomicBool},
     time::Instant,
@@ -126,6 +127,11 @@ fn render_impl<const SEEK: bool>(
     cancel: Arc<AtomicBool>,
     mut progress: impl RenderProgress,
 ) -> Result<Receipt, Error> {
+    let input = pinned.metadata()?;
+    let output = writer.metadata()?;
+    if (input.dev(), input.ino()) == (output.dev(), output.ino()) {
+        return Err(Error::Invalid("render output aliases input"));
+    }
     let source = Input::pinned(Some(path.to_owned()), pinned.try_clone()?)?;
     let (report, selection) = scan(
         &source,
@@ -263,4 +269,60 @@ fn render_impl<const SEEK: bool>(
         video_seeks,
         samples,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Codec, Container, Hardware};
+    use std::fs;
+
+    fn check_alias(hard_link: bool) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("input");
+        let contents = b"preserve these bytes";
+        fs::write(&path, contents).unwrap();
+        let pinned = File::open(&path).unwrap();
+        let output = if hard_link {
+            let alias = dir.path().join("alias");
+            fs::hard_link(&path, &alias).unwrap();
+            alias
+        } else {
+            path.clone()
+        };
+
+        for render in [render, Receipt::render_with_video_seeking] {
+            let writer = File::options().write(true).open(&output).unwrap();
+            let result = render(
+                &path,
+                &pinned,
+                writer,
+                Profile {
+                    container: Container::Mkv,
+                    codec: Codec::Auto,
+                    hardware: Hardware::Off,
+                    device: None,
+                    tag: None,
+                },
+                AnalyzeOptions::default(),
+                Arc::new(AtomicBool::new(false)),
+                |_, _, _, _| panic!("unexpected render progress"),
+            );
+            assert!(matches!(
+                result,
+                Err(Error::Invalid("render output aliases input"))
+            ));
+            assert_eq!(fs::read(&path).unwrap(), contents);
+        }
+    }
+
+    #[test]
+    fn rejects_direct_input_writer() {
+        check_alias(false);
+    }
+
+    #[test]
+    fn rejects_hard_link_input_writer() {
+        check_alias(true);
+    }
 }
