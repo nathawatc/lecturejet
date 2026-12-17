@@ -67,6 +67,22 @@ fn publish(sealed: Sealed) -> Result<Outcome, Error> {
 }
 
 #[test]
+fn close_failure_preserves_original_and_cleans_stage() {
+    let f = Fixture::new();
+    let stage = Stage::prepare(&f.input, &f.input, Mode::InPlace).unwrap();
+    let receipt = write(&stage, b"after");
+    let result = stage.seal_with_close(receipt, |file| {
+        close_writer(file).unwrap();
+        Err(Errno::IO)
+    });
+    assert!(
+        matches!(result, Err(Error::Io(e)) if e.raw_os_error() == Some(Errno::IO.raw_os_error()))
+    );
+    assert_eq!(disk::read(&f.input).unwrap(), b"before");
+    f.clean();
+}
+
+#[test]
 fn private_until_commit_and_replacement_preserves_permissions() {
     let f = Fixture::new();
     let stage = f.stage(Mode::NoReplace);

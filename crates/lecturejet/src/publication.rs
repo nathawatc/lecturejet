@@ -5,6 +5,7 @@
 use std::ffi::OsString;
 use std::fs::File;
 use std::io;
+use std::os::fd::IntoRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -113,6 +114,13 @@ impl Destination {
     }
 }
 
+#[allow(unsafe_code)]
+fn close_writer(file: File) -> rustix::io::Result<()> {
+    // SAFETY: into_raw_fd transfers ownership. Linux releases the descriptor
+    // even on a close error; retrying could close a reused descriptor.
+    unsafe { rustix::io::try_close(file.into_raw_fd()) }
+}
+
 pub struct Stage {
     input: File,
     original: PathBuf,
@@ -177,6 +185,14 @@ impl Stage {
     /// Requires a successful media receipt (device, inode, final byte length)
     /// after all native owners and writer clones have been dropped.
     pub fn seal(self, identity: (u64, u64, u64)) -> Result<Sealed, Error> {
+        self.seal_with_close(identity, close_writer)
+    }
+
+    fn seal_with_close(
+        mut self,
+        identity: (u64, u64, u64),
+        close: impl FnOnce(File) -> rustix::io::Result<()>,
+    ) -> Result<Sealed, Error> {
         let staged = self.verify_file()?;
         if staged.st_size <= 0 || (staged.st_dev, staged.st_ino, staged.st_size as u64) != identity
         {
@@ -200,7 +216,18 @@ impl Stage {
         };
         self.file
             .set_permissions(std::fs::Permissions::from_mode(mode))?;
+        // Keep the inode pinned through rename even for write-only destinations.
+        let pin = fs::openat(
+            &self.dir.fd,
+            OUTPUT,
+            OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            fs::Mode::empty(),
+        )?;
+        if id(&fs::fstat(&pin)?) != id(&staged) {
+            return Err(Error::StageChanged);
+        }
         self.file.sync_all()?;
+        close(std::mem::replace(&mut self.file, pin.into()))?;
         self.dir.fd.sync_all()?;
         Ok(Sealed {
             stage: self,
