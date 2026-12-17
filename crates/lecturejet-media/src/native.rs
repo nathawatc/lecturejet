@@ -55,6 +55,18 @@ pub fn release(packet: &mut ff::Packet) {
     unsafe { ffi::av_packet_unref(packet.as_mut_ptr()) };
 }
 
+#[cfg(test)]
+pub fn read_byte(io: &mut ff::format::context::StreamIo) -> Result<u8, ff::Error> {
+    let mut byte = 0;
+    // StreamIo owns the live AVIO context and the byte is writable for this call.
+    let status = unsafe { ffi::avio_read(io.as_mut_ptr(), &mut byte, 1) };
+    if status < 0 {
+        return Err(ff::Error::from(status));
+    }
+    assert_eq!(status, 1);
+    Ok(byte)
+}
+
 pub fn check_io(input: &ff::format::context::Input) -> Result<(), Error> {
     // This context owns a live custom AVIO until after the packet loop.
     let status = unsafe { (*(*input.as_ptr()).pb).error };

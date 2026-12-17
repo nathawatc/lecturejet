@@ -136,10 +136,8 @@ impl Read for Cursor {
         }
         let n = self.file.read_at(&mut buf[..len], self.offset)?;
         if n == 0 {
-            return Err(io::Error::new(
-                io::ErrorKind::UnexpectedEof,
-                "input truncated",
-            ));
+            // StreamIo maps UnexpectedEof to clean EOF, but Other to EIO.
+            return Err(io::Error::other("input truncated"));
         }
         self.offset += n as u64;
         Ok(n)
@@ -230,12 +228,21 @@ mod tests {
     fn truncation_is_not_eof() {
         let fixture = Fixture::new("truncate");
         let input = Input::open(&fixture.0).unwrap();
-        let mut reader = input.cursor();
+        let stream = || ff::format::context::StreamIo::from_read_seek(input.cursor()).unwrap();
+        let mut normal = stream();
+        for byte in b"0123456789" {
+            assert_eq!(crate::native::read_byte(&mut normal), Ok(*byte));
+        }
+        assert_eq!(crate::native::read_byte(&mut normal), Err(ff::Error::Eof));
+
+        let mut truncated = stream();
         fs::write(&fixture.0, []).unwrap();
         assert!(input.verify().is_err());
         assert_eq!(
-            reader.read(&mut [0]).unwrap_err().kind(),
-            io::ErrorKind::UnexpectedEof
+            crate::native::read_byte(&mut truncated),
+            Err(ff::Error::Other {
+                errno: ff::ffi::EIO
+            })
         );
     }
 
