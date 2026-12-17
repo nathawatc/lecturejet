@@ -16,6 +16,62 @@ fn fixture(path: &Path, args: &[&str]) {
 }
 
 #[test]
+fn short_resampling_preserves_both_edges_and_resets_at_gaps() {
+    let dir = tempfile::tempdir().unwrap();
+    for (n, expected) in [(20, 22), (24, 26), (44120, 48022)] {
+        let path = dir.path().join(format!("{n}.wav"));
+        let signal = format!(
+            "aevalsrc='0.6*(lt(n,5)-gte(n,{}))':s=44100,atrim=end_sample={n}",
+            n - 5
+        );
+        fixture(&path, &["-f", "lavfi", "-i", &signal, "-c:a", "pcm_s16le"]);
+        for rnnoise in [false, true] {
+            let mut pcm = Vec::new();
+            let report =
+                lecturejet_media::analyze_with_pcm(&path, None, rnnoise, Default::default(), |s| {
+                    pcm.extend_from_slice(s);
+                    Ok(())
+                })
+                .unwrap();
+            assert_eq!(report.analysis.samples(), expected);
+            assert_eq!(pcm.len(), expected as usize);
+            assert!(pcm[..5].iter().any(|&x| x > 0.001), "onset {n} {rnnoise}");
+            assert!(
+                pcm[pcm.len() - 5..].iter().any(|&x| x < -0.001),
+                "tail {n} {rnnoise}"
+            );
+        }
+    }
+
+    let path = dir.path().join("short-gap.mkv");
+    fixture(
+        &path,
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "aevalsrc='0.5*cos(2*PI*2205*t)':s=44100,atrim=end_sample=40,asetnsamples=n=20,asetpts='if(eq(N,0),0,44100)'",
+            "-c:a",
+            "pcm_s16le",
+        ],
+    );
+    for rnnoise in [false, true] {
+        let mut pcm = Vec::new();
+        let report =
+            lecturejet_media::analyze_with_pcm(&path, None, rnnoise, Default::default(), |s| {
+                pcm.extend_from_slice(s);
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(report.analysis.extent(), 48_022);
+        assert_eq!(report.analysis.samples(), 44);
+        assert_eq!(pcm.len(), 44);
+        assert_eq!(&pcm[..22], &pcm[22..]);
+        assert!(pcm[0].abs() > 0.001 && pcm[21].abs() > 0.001);
+    }
+}
+
+#[test]
 fn non_default_track_resamples_and_drains() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("two.mp4");

@@ -76,6 +76,20 @@ pub fn check_io(input: &ff::format::context::Input) -> Result<(), Error> {
     Ok(())
 }
 
+pub fn prime_short_tail(swr: &mut resampling::Context) -> Result<(), Error> {
+    // Supply two default 32-tap filter widths, scaled for downsampling.
+    // The live context owns this padding; the caller discards its output.
+    let count = 64 * swr.input().rate.div_ceil(swr.output().rate);
+    if count > 4096 {
+        return Err(Error::Invalid("excessive resampler padding"));
+    }
+    let status = unsafe { ffi::swr_inject_silence(swr.as_mut_ptr(), count as i32) };
+    if status < 0 {
+        return Err(ff::Error::from(status).into());
+    }
+    Ok(())
+}
+
 pub fn convert<'a>(
     swr: &mut resampling::Context,
     frame: Option<&Audio>,

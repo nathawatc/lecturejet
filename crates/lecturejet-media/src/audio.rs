@@ -21,6 +21,7 @@ struct Pcm {
     first: Option<i64>,
     segment: i64,
     samples: i128,
+    emitted: i128,
     format: Option<(Sample, ChannelLayout, u32)>,
     swr: Option<Context>,
     buffer: Vec<f32>,
@@ -32,12 +33,28 @@ impl Pcm {
         consume: &mut impl FnMut(Chunk<'_>) -> Result<(), Error>,
     ) -> Result<(), Error> {
         if let Some(mut swr) = self.swr.take() {
+            let rate = i128::from(swr.input().rate);
+            let expected = (self.samples * i128::from(RATE) + rate / 2) / rate;
+            // A NULL flush alone may lose short segments before filter startup.
+            // Only this case needs synthetic context and an exact output cap.
+            let padded = self.emitted == 0 && expected > 0;
+            if padded {
+                native::prime_short_tail(&mut swr)?;
+            }
             loop {
-                let tail = native::convert(&mut swr, None, &mut self.buffer)?;
+                let mut tail = native::convert(&mut swr, None, &mut self.buffer)?;
+                if padded {
+                    let remaining = (expected - self.emitted).min(tail.len() as i128);
+                    tail = &tail[..remaining as usize];
+                }
                 if tail.is_empty() {
                     break;
                 }
+                self.emitted += tail.len() as i128;
                 consume(Chunk::Samples(tail))?;
+            }
+            if self.emitted < expected {
+                return Err(Error::Invalid("incomplete resampler drain"));
             }
         }
         Ok(())
@@ -96,6 +113,7 @@ impl Pcm {
             consume(Chunk::Boundary(next))?;
             self.segment = pts;
             self.samples = 0;
+            self.emitted = 0;
             self.format = None;
         }
         self.samples += frame.samples() as i128;
@@ -121,6 +139,7 @@ impl Pcm {
             Some(swr) => native::convert(swr, Some(frame), &mut self.buffer)?,
             None => frame.plane::<f32>(0),
         };
+        self.emitted += samples.len() as i128;
         consume(Chunk::Samples(samples))
     }
 }
