@@ -165,6 +165,8 @@ fn render_impl<const SEEK: bool>(
             selection.validate(&images)?;
             let config = crate::video::Config {
                 encoder_name: candidate.video,
+                // Only HEVC MP4 (both sample entries) needs packet-derived hvcC.
+                global_header: candidate.tag.is_none(),
                 device: candidate.device.as_deref(),
                 hardware_decode,
                 seek: SEEK,

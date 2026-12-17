@@ -57,7 +57,7 @@ impl Mux {
         let video_index = add(video)?;
         let audio_index = add(audio)?;
         if let Some(tag) = profile.tag {
-            native::set_tag(&mut output, video_index, tag)?;
+            native::configure_hevc_mp4(&mut output, video_index, tag)?;
         }
         // The millisecond default in older movenc rounds partial audio tails.
         let mut options = ff::Dictionary::new();
@@ -190,7 +190,7 @@ mod native {
     use super::*;
     use ff::{ffi, packet::Mut};
 
-    pub(super) fn set_tag(
+    pub(super) fn configure_hevc_mp4(
         output: &mut Output,
         index: usize,
         tag: crate::HevcTag,
@@ -202,9 +202,15 @@ mod native {
             crate::HevcTag::Hev1 => *b"hev1",
             crate::HevcTag::Hvc1 => *b"hvc1",
         };
-        // The stream owns its populated codec parameters before header writing.
+        // hevc_vaapi can synthesize SPS/PPS that disagree with the packets. Let
+        // movenc build hvcC from those packets before it strips hvc1 parameter sets.
+        // add_stream_with made a stream-owned copy; free and null only that copy
+        // before writing the header, leaving the live encoder untouched.
         unsafe {
-            (*(*stream.as_mut_ptr()).codecpar).codec_tag = u32::from_le_bytes(value);
+            let params = &mut *(*stream.as_mut_ptr()).codecpar;
+            ffi::av_freep((&raw mut params.extradata).cast());
+            params.extradata_size = 0;
+            params.codec_tag = u32::from_le_bytes(value);
         }
         Ok(())
     }

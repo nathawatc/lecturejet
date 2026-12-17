@@ -38,6 +38,7 @@ const MAX_DELAY: usize = 16;
 /// encoder. Retry with a fresh input and `hardware_decode: false` for upload.
 pub(crate) struct Config<'a> {
     pub(crate) encoder_name: &'a str,
+    pub(crate) global_header: bool,
     pub(crate) device: Option<&'a Path>,
     pub(crate) hardware_decode: bool,
     pub(crate) seek: bool,
@@ -193,7 +194,7 @@ impl<'a> Video<'a> {
             },
             None => Feed::convert(frame, device.as_ref())?,
         };
-        let encoder = open_encoder(frame, config.encoder_name, feed.pool(), rate_hint)?;
+        let encoder = open_encoder(frame, &config, feed.pool(), rate_hint)?;
         Ok(Self {
             source,
             feed,
@@ -290,17 +291,17 @@ impl<'a> Video<'a> {
 
 fn open_encoder(
     frame: &Frame,
-    name: &str,
+    config: &Config<'_>,
     pool: Option<&hw::Pool>,
     rate_hint: Option<ff::Rational>,
 ) -> Result<Encoder, Error> {
+    let name = config.encoder_name;
     let codec = ff::encoder::find_by_name(name).ok_or(ff::Error::EncoderNotFound)?;
     let mut video = native::context(codec)?.encoder().video()?;
     video.set_threading(ff::threading::Config::count(1));
-    video.set_flags(
-        ff::codec::Flags::GLOBAL_HEADER
-            | ff::codec::Flags::from_bits_retain(ff::ffi::AV_CODEC_FLAG_FRAME_DURATION),
-    );
+    let mut flags = ff::codec::Flags::from_bits_retain(ff::ffi::AV_CODEC_FLAG_FRAME_DURATION);
+    flags.set(ff::codec::Flags::GLOBAL_HEADER, config.global_header);
+    video.set_flags(flags);
     video.set_width(frame.width());
     video.set_height(frame.height());
     video.set_format(if pool.is_some() {
