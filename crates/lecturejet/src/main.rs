@@ -11,6 +11,7 @@ use signal_hook::{
     flag,
 };
 use std::{
+    io::{self, Write},
     process::ExitCode,
     sync::{Arc, atomic::AtomicBool},
 };
@@ -32,7 +33,7 @@ fn main() -> ExitCode {
     match run() {
         Ok(code) => code,
         Err(error) => {
-            eprintln!("{error}");
+            let _ = writeln!(io::stderr().lock(), "{error}");
             ExitCode::from(error.exit_code())
         }
     }

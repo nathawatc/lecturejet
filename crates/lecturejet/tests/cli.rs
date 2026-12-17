@@ -122,6 +122,92 @@ fn piped_render_skips_wizard_unless_explicitly_requested() {
     assert!(String::from_utf8_lossy(&output.stderr).contains("--interactive"));
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn render_stdout_failure_reports_committed_output() {
+    let dir = tempdir().unwrap();
+    let fixture = Command::new("ffmpeg")
+        .current_dir(dir.path())
+        .args([
+            "-nostdin",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=s=64x64:r=10:d=1",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=sample_rate=48000:duration=1",
+            "-c:v",
+            "ffv1",
+            "-c:a",
+            "pcm_s16le",
+            "input.mkv",
+        ])
+        .output()
+        .unwrap();
+    assert!(fixture.status.success(), "{fixture:?}");
+
+    let full = || {
+        Stdio::from(
+            fs::OpenOptions::new()
+                .write(true)
+                .open("/dev/full")
+                .unwrap(),
+        )
+    };
+    for as_json in [false, true] {
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        for (name, stdout, stderr) in [
+            ("full", full(), Stdio::piped()),
+            ("pipe", Stdio::from(writer), Stdio::piped()),
+            ("both", full(), full()),
+        ] {
+            let dest = format!("{name}-{as_json}.mkv");
+            let mut cmd = Command::new(env!("CARGO_BIN_EXE_lecturejet"));
+            cmd.current_dir(dir.path())
+                .args([
+                    "render",
+                    "input.mkv",
+                    &dest,
+                    "--hardware",
+                    "off",
+                    "--progress",
+                    "off",
+                ])
+                .stdout(stdout)
+                .stderr(stderr);
+            if as_json {
+                cmd.arg("--json");
+            }
+            let output = cmd.output().unwrap();
+            assert_eq!(output.status.code(), Some(3), "{dest}: {output:?}");
+            assert!(dir.path().join(&dest).metadata().unwrap().len() > 0);
+            if name == "both" {
+                continue;
+            }
+            let message = if as_json {
+                let diagnostic = json(&output.stderr);
+                assert_eq!(diagnostic["exit_code"], 3);
+                assert_eq!(diagnostic["committed"], true);
+                assert_eq!(diagnostic["output"], dest);
+                diagnostic["message"].as_str().unwrap().to_owned()
+            } else {
+                String::from_utf8(output.stderr).unwrap()
+            };
+            assert!(
+                message.contains("committed")
+                    && message.contains("stdout")
+                    && message.contains(&dest),
+                "{message}"
+            );
+        }
+    }
+}
+
 #[test]
 fn piped_analysis_keeps_gate0_text_separate_from_progress() {
     let dir = tempdir().unwrap();

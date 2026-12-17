@@ -35,7 +35,9 @@ CLI options override the configuration file. The wizard asks only about unresolv
 You can authorize file replacement only on the command line.
 
 For scripts, use `--json` or `--non-interactive`. JSON and piped runs never prompt. Results go
-to stdout; prompts, diagnostics and progress go to stderr.
+to stdout; prompts, diagnostics and progress go to stderr. Render exit code `3` means the output
+was published, but a durability, cleanup or reporting step failed. Inspect the output before
+retrying, especially with `--in-place`.
 
 ## Media and Output Profiles
 

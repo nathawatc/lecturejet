@@ -6,6 +6,7 @@ use crate::{
 use lecturejet_media as media;
 use serde_json::json;
 use std::{
+    io::{self, Write},
     process::ExitCode,
     sync::{
         Arc,
@@ -196,7 +197,7 @@ pub fn run(job: Job, cancel: Arc<AtomicBool>) -> Result<ExitCode, Failure> {
             )?;
             display.finish();
             let outcome = stage.seal(r.identity)?.publish(&cancel)?;
-            let (code, warning) = match outcome {
+            let (mut code, warning) = match outcome {
                 Outcome::Durable => (0, None),
                 Outcome::VisibleWarning(msg) => (3, Some(msg)),
             };
@@ -209,45 +210,67 @@ pub fn run(job: Job, cancel: Arc<AtomicBool>) -> Result<ExitCode, Failure> {
                 "software"
             };
             let cuts = r.report.analysis.cuts().len();
-            if job.json {
-                println!(
+            let mut stdout = io::stdout().lock();
+            let result = if job.json {
+                writeln!(
+                    stdout,
                     "{}",
                     json!({"schema_version":1,"exit_code":code,"output":args.output.to_string_lossy(),"warning":warning,"video":p.video,"audio":p.audio,"container":p.format,"hevc_tag":p.tag.map(media::HevcTag::name),"device":p.device,"hardware":hardware,"frames":r.frames,"samples":r.samples,"cuts":cuts,"bytes":r.identity.2,"wall_us":started.elapsed().as_micros()})
-                );
+                )
+            } else if job.terminal_text {
+                let device = p
+                    .device
+                    .as_ref()
+                    .map(|d| format!(" on {}", d.display()))
+                    .unwrap_or_default();
+                let tag = p
+                    .tag
+                    .map(|t| format!(" / {}", t.name()))
+                    .unwrap_or_default();
+                writeln!(
+                    stdout,
+                    "{} {} ({}{tag}, {hardware}{device} • {:.2} s)",
+                    dialoguer::console::style("Published").green().bold(),
+                    args.output.display(),
+                    p.video,
+                    started.elapsed().as_secs_f64()
+                )
             } else {
-                if job.terminal_text {
-                    let device = p
-                        .device
+                writeln!(
+                    stdout,
+                    "video={} audio={} hardware={hardware} device={} frames={} samples={} cuts={cuts} output={}",
+                    p.video,
+                    p.audio,
+                    p.device
                         .as_ref()
-                        .map(|d| format!(" on {}", d.display()))
-                        .unwrap_or_default();
-                    let tag = p
-                        .tag
-                        .map(|t| format!(" / {}", t.name()))
-                        .unwrap_or_default();
-                    println!(
-                        "{} {} ({}{tag}, {hardware}{device} • {:.2} s)",
-                        dialoguer::console::style("Published").green().bold(),
-                        args.output.display(),
-                        p.video,
-                        started.elapsed().as_secs_f64()
-                    );
+                        .map_or_else(|| "none".to_string(), |p| p.display().to_string()),
+                    r.frames,
+                    r.samples,
+                    args.output.display()
+                )
+            };
+            if let Err(error) = result.and_then(|()| stdout.flush()) {
+                code = 3;
+                let message = format!(
+                    "output committed to {}; failed to report render result on stdout: {error}",
+                    args.output.display()
+                );
+                let mut stderr = io::stderr().lock();
+                if job.json {
+                    let diagnostic = json!({
+                        "schema_version": 1, "exit_code": code, "error": "reporting",
+                        "committed": true, "output": args.output.to_string_lossy(),
+                        "message": message, "warning": warning,
+                    });
+                    let _ = writeln!(stderr, "{diagnostic}");
                 } else {
-                    println!(
-                        "video={} audio={} hardware={hardware} device={} frames={} samples={} cuts={cuts} output={}",
-                        p.video,
-                        p.audio,
-                        p.device
-                            .as_ref()
-                            .map_or_else(|| "none".to_string(), |p| p.display().to_string()),
-                        r.frames,
-                        r.samples,
-                        args.output.display()
-                    );
+                    let _ = writeln!(stderr, "{message}");
                 }
-                if let Some(msg) = warning {
-                    eprintln!("{msg}");
-                }
+            }
+            if !job.json
+                && let Some(msg) = warning
+            {
+                let _ = writeln!(io::stderr().lock(), "{msg}");
             }
             return Ok(ExitCode::from(code));
         }
