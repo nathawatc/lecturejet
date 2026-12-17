@@ -8,6 +8,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let input = PathBuf::from(args.next().ok_or("expected input")?);
     let output = PathBuf::from(args.next().ok_or("expected private output")?);
     let profile = Profile {
+        preserve_container: false,
         container: Container::Mp4,
         codec: Codec::H264,
         hardware: Hardware::Off,

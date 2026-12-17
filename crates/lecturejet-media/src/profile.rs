@@ -37,6 +37,7 @@ impl HevcTag {
 
 pub struct Profile {
     pub container: Container,
+    pub preserve_container: bool,
     pub codec: Codec,
     pub hardware: Hardware,
     pub device: Option<PathBuf>,
@@ -161,6 +162,7 @@ mod tests {
 
     fn profile(codec: Codec, hardware: Hardware) -> Profile {
         Profile {
+            preserve_container: false,
             container: Container::Mp4,
             codec,
             hardware,

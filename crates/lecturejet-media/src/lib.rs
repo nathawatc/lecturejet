@@ -121,11 +121,12 @@ pub fn analyze_options(
         return Err(Error::Cancelled);
     }
     let source = Input::open(path)?;
-    Ok(scan(&source, options, &cancel, start, observe, progress)?.0)
+    Ok(scan(&source, None, options, &cancel, start, observe, progress)?.0)
 }
 
 fn scan(
     source: &Input,
+    preserve: Option<Container>,
     options: AnalyzeOptions,
     cancel: &Arc<AtomicBool>,
     start: Instant,
@@ -138,6 +139,9 @@ fn scan(
         policy,
     } = options;
     let mut input = source.demux(cancel.clone())?;
+    if let Some(container) = preserve {
+        source.check_container(&input, container)?;
+    }
     let selection = Selection::probe(&input, audio_index)?;
     // An advisory progress hint only. Decoding and the edit plan use observed samples.
     let estimate = input.stream(selection.audio_index()).and_then(|audio| {

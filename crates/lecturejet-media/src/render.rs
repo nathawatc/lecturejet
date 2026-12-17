@@ -135,6 +135,7 @@ fn render_impl<const SEEK: bool>(
     let source = Input::pinned(Some(path.to_owned()), pinned.try_clone()?)?;
     let (report, selection) = scan(
         &source,
+        profile.preserve_container.then_some(profile.container),
         options,
         &cancel,
         Instant::now(),
@@ -298,6 +299,7 @@ mod tests {
                 &pinned,
                 writer,
                 Profile {
+                    preserve_container: false,
                     container: Container::Mkv,
                     codec: Codec::Auto,
                     hardware: Hardware::Off,

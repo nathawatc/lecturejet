@@ -45,6 +45,7 @@ impl From<cli::Analysis> for media::AnalyzeOptions {
 
 fn profile(args: &cli::Render) -> media::Profile {
     media::Profile {
+        preserve_container: args.in_place,
         container: match args.container {
             cli::Container::Mp4 => media::Container::Mp4,
             cli::Container::Mkv => media::Container::Mkv,

@@ -1,5 +1,5 @@
 mod mov;
-use crate::{Error, ff};
+use crate::{Container, Error, ff};
 pub(crate) use mov::Edit;
 use rustix::fs::{Mode, OFlags, open};
 use std::{
@@ -88,6 +88,36 @@ impl Input {
         }
     }
 
+    pub fn check_container(
+        &self,
+        input: &ff::format::context::Input,
+        expected: Container,
+    ) -> Result<(), Error> {
+        // FFmpeg groups MOV/MP4 and Matroska/WebM under shared demuxers.
+        let format = input.format();
+        let has = |name| format.name().split(',').any(|alias| alias == name);
+        let detected = if has("mp4") {
+            input
+                .metadata()
+                .get("major_brand")
+                .filter(|brand| !matches!(*brand, "qt  " | "qt") && !brand.starts_with("3g"))
+                .map(|_| Container::Mp4)
+        } else if has("matroska") || has("webm") {
+            let mut header = [0; 4096];
+            let len = self.identity.size.min(header.len() as u64) as usize;
+            self.cursor().read_exact(&mut header[..len])?;
+            ebml_container(&header[..len])
+        } else {
+            None
+        };
+        if detected != Some(expected) {
+            return Err(Error::Invalid(
+                "input container does not match --in-place output; use a separate destination",
+            ));
+        }
+        Ok(())
+    }
+
     pub fn demux(&self, cancel: Arc<AtomicBool>) -> Result<ff::format::context::Input, Error> {
         if cancel.load(Ordering::Relaxed) {
             return Err(Error::Cancelled);
@@ -117,6 +147,37 @@ impl Input {
         let input = result?;
         crate::native::check_io(&input)?;
         Ok(input)
+    }
+}
+
+// Read only the EBML header's DocType, not matching bytes inside other elements.
+fn ebml_container(mut bytes: &[u8]) -> Option<Container> {
+    fn element<'a>(bytes: &mut &'a [u8]) -> Option<(&'a [u8], &'a [u8])> {
+        let id_len = bytes.first()?.leading_zeros() as usize + 1;
+        let (id, rest) = bytes.split_at_checked(id_len)?;
+        let zeros = rest.first()?.leading_zeros();
+        let marker = 0x80u8.checked_shr(zeros)?;
+        let (size, rest) = rest.split_at_checked(zeros as usize + 1)?;
+        let mut len = usize::from(size[0] ^ marker);
+        for &byte in &size[1..] {
+            len = len.checked_mul(256)?.checked_add(usize::from(byte))?;
+        }
+        let (value, tail) = rest.split_at_checked(len)?;
+        *bytes = tail;
+        Some((id, value))
+    }
+    let (b"\x1a\x45\xdf\xa3", mut header) = element(&mut bytes)? else {
+        return None;
+    };
+    loop {
+        let (id, value) = element(&mut header)?;
+        if id == b"\x42\x82" {
+            return match value {
+                b"matroska" => Some(Container::Mkv),
+                b"webm" => Some(Container::Webm),
+                _ => None,
+            };
+        }
     }
 }
 

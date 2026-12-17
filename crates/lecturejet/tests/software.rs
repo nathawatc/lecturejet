@@ -326,6 +326,50 @@ fn video_can_start_after_audio() {
 }
 
 #[test]
+fn in_place_requires_the_original_container() {
+    let dir = tempdir().unwrap();
+    for (ext, wrong) in [
+        ("mp4", "mkv"),
+        ("mkv", "mp4"),
+        ("webm", "mkv"),
+        ("mkv", "webm"),
+    ] {
+        let original = dir.path().join(format!("original-{wrong}.{ext}"));
+        let codec = if ext == "webm" { "libvpx" } else { "libx264" };
+        success(
+            Command::new("ffmpeg")
+                .args([
+                    "-nostdin",
+                    "-v",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "color=s=64x64:r=10:d=1",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "sine=r=48000:d=1",
+                    "-c:v",
+                    codec,
+                ])
+                .arg(&original)
+                .output()
+                .unwrap(),
+        );
+        let renamed = original.with_extension(wrong);
+        fs::copy(&original, &renamed).unwrap();
+        success(render(&original, &["--in-place"]));
+        let before = fs::read(&renamed).unwrap();
+        let result = render(&renamed, &["--in-place"]);
+        assert_eq!(result.status.code(), Some(1), "{result:?}");
+        assert!(String::from_utf8_lossy(&result.stderr).contains("input container"));
+        assert_eq!(fs::read(&renamed).unwrap(), before);
+        success(render(&renamed, &[&format!("converted-{ext}.{wrong}")]));
+    }
+}
+
+#[test]
 fn media_failure_never_publishes() {
     let dir = tempdir().unwrap();
     let input = dir.path().join("broken.mkv");

@@ -52,6 +52,7 @@ fn run(command: &mut Command) -> Vec<u8> {
 
 fn attempt(input: &Path, output: &Path, optimized: bool) -> Result<(Receipt, Trace), crate::Error> {
     let profile = Profile {
+        preserve_container: false,
         container: Container::Mkv,
         codec: Codec::H264,
         hardware: Hardware::Off,
