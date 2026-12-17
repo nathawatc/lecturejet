@@ -124,6 +124,89 @@ fn piped_render_skips_wizard_unless_explicitly_requested() {
 
 #[cfg(target_os = "linux")]
 #[test]
+fn interrupted_wizard_restores_the_terminal_before_processing() {
+    use rustix::{
+        fs::{OFlags, fcntl_setfl},
+        process::{Pid, Signal, kill_process},
+        pty::{OpenptFlags, ioctl_tiocgptpeer, openpt, unlockpt},
+        termios::{LocalModes, tcgetattr},
+    };
+    use std::{
+        io::{Read, Write},
+        thread,
+        time::{Duration, Instant},
+    };
+
+    #[derive(Debug)]
+    enum Interrupt {
+        Key(u8),
+        Signal(Signal),
+    }
+    for interrupt in [
+        Interrupt::Key(3),
+        Interrupt::Key(27),
+        Interrupt::Signal(Signal::INT),
+        Interrupt::Signal(Signal::TERM),
+    ] {
+        let dir = tempdir().unwrap();
+        let flags = OpenptFlags::RDWR | OpenptFlags::NOCTTY | OpenptFlags::CLOEXEC;
+        let mut master = fs::File::from(openpt(flags).unwrap());
+        unlockpt(&master).unwrap();
+        let slave = fs::File::from(ioctl_tiocgptpeer(&master, flags).unwrap());
+        let modes = || tcgetattr(&slave).unwrap().local_modes;
+        let original = modes();
+        let mut child = Command::new(env!("CARGO_BIN_EXE_lecturejet"))
+            .current_dir(dir.path())
+            .args([
+                "render",
+                "missing.mp4",
+                "--interactive",
+                "--hardware",
+                "off",
+            ])
+            .stdin(slave.try_clone().unwrap())
+            .stdout(slave.try_clone().unwrap())
+            .stderr(slave.try_clone().unwrap())
+            .spawn()
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut sent = false;
+        let status = loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                break status;
+            }
+            if Instant::now() >= deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("wizard blocked: {interrupt:?}");
+            }
+            if !sent && !modes().contains(LocalModes::ICANON) {
+                match interrupt {
+                    Interrupt::Signal(sig) => {
+                        kill_process(Pid::from_raw(child.id() as i32).unwrap(), sig).unwrap()
+                    }
+                    Interrupt::Key(key) => master.write_all(&[key]).unwrap(),
+                }
+                sent = true;
+            }
+            thread::sleep(Duration::from_millis(5));
+        };
+        assert_eq!(modes(), original);
+        fcntl_setfl(&master, OFlags::NONBLOCK).unwrap();
+        let mut bytes = Vec::new();
+        let err = master.read_to_end(&mut bytes).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::WouldBlock);
+        let text = String::from_utf8_lossy(&bytes);
+        assert_eq!(status.code(), Some(130), "{text}");
+        let (_, after_hide) = text.rsplit_once("\x1b[?25l").unwrap();
+        assert!(after_hide.contains("\x1b[?25h"), "{text}");
+        assert!(text.contains("cancelled"), "{text}");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn render_stdout_failure_reports_committed_output() {
     let dir = tempdir().unwrap();
     let fixture = Command::new("ffmpeg")

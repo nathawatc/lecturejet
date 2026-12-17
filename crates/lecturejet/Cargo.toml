@@ -28,4 +28,5 @@ rustix = { version = "1", features = ["fs", "rand", "try_close"] }
 thiserror.workspace = true
 
 [dev-dependencies]
+rustix = { version = "1", features = ["process", "pty", "termios"] }
 tempfile = "3"

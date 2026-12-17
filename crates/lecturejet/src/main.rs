@@ -13,20 +13,28 @@ use signal_hook::{
 use std::{
     io::{self, Write},
     process::ExitCode,
-    sync::{Arc, atomic::AtomicBool},
+    sync::{Arc, LazyLock, atomic::AtomicBool},
 };
+
+fn cancellation(json: bool) -> Result<&'static Arc<AtomicBool>, Error> {
+    static CANCEL: LazyLock<io::Result<Arc<AtomicBool>>> = LazyLock::new(|| {
+        let cancel = Arc::new(AtomicBool::new(false));
+        for signal in [SIGINT, SIGTERM] {
+            flag::register(signal, cancel.clone())?;
+        }
+        Ok(cancel)
+    });
+    CANCEL
+        .as_ref()
+        .map_err(|e| Error::new(ErrorKind::Workflow, json, e))
+}
 
 fn run() -> Result<ExitCode, Error> {
     let Some(job) = cli::parse()? else {
         return Ok(ExitCode::SUCCESS);
     };
-    let cancel = Arc::new(AtomicBool::new(false));
-    for signal in [SIGINT, SIGTERM] {
-        flag::register(signal, cancel.clone())
-            .map_err(|e| Error::new(ErrorKind::Workflow, job.json, e))?;
-    }
     let json = job.json;
-    workflow::run(job, cancel).map_err(|e| Error::new(e.kind(), json, e))
+    workflow::run(job, cancellation(json)?.clone()).map_err(|e| Error::new(e.kind(), json, e))
 }
 
 fn main() -> ExitCode {

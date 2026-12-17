@@ -2,10 +2,13 @@ use crate::cli::{Codec, Container, Error, ErrorKind, Hardware};
 use clap::ValueEnum;
 use dialoguer::{
     Select,
-    console::{Style, style},
+    console::{Style, Term, style},
     theme::{ColorfulTheme, Theme},
 };
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    sync::atomic::Ordering,
+};
 
 fn answer(result: dialoguer::Result<Option<usize>>) -> Result<usize, Error> {
     result
@@ -44,13 +47,25 @@ pub(crate) fn resolved(prompt: &str, value: &str) {
 }
 
 fn select(prompt: &str, labels: &[impl std::fmt::Display]) -> Result<usize, Error> {
-    answer(
-        Select::with_theme(&theme())
-            .with_prompt(prompt)
-            .items(labels)
-            .default(0)
-            .interact_opt(),
-    )
+    let cancel = crate::cancellation(false)?;
+    if cancel.load(Ordering::Relaxed) {
+        return Err(cancelled());
+    }
+    let term = Term::stderr();
+    let result = Select::with_theme(&theme())
+        .with_prompt(prompt)
+        .items(labels)
+        .default(0)
+        .interact_on_opt(&term);
+    // Linux interrupts console's poll on external signals. Ctrl+C raises
+    // SIGINT after restoring termios. Both bypass dialoguer's normal cleanup.
+    if result.is_err() {
+        let _ = term.show_cursor();
+    }
+    if cancel.load(Ordering::Relaxed) {
+        return Err(cancelled());
+    }
+    answer(result)
 }
 
 pub(crate) fn name(value: impl ValueEnum) -> String {
