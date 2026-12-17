@@ -1,0 +1,17 @@
+[package]
+name = "lecturejet-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Silence detection, cut planning, and timeline mapping for LectureJet"
+repository.workspace = true
+license.workspace = true
+keywords = ["audio", "silence-detection", "timeline"]
+categories = ["multimedia::audio"]
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+thiserror.workspace = true

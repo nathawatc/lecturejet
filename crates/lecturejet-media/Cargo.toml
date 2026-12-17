@@ -1,0 +1,25 @@
+[package]
+name = "lecturejet-media"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "FFmpeg decoding, audio denoising, and video rendering for LectureJet"
+repository.workspace = true
+license.workspace = true
+keywords = ["ffmpeg", "rnnoise", "transcoding", "vaapi"]
+categories = ["multimedia::audio", "multimedia::video"]
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+lecturejet-core.workspace = true
+thiserror.workspace = true
+nnnoiseless = { version = "=0.5.2", default-features = false }
+ffmpeg-next = { version = "=9.1.0", default-features = false, features = ["codec", "format", "software-resampling", "software-scaling"] }
+rustix = { version = "1", features = ["fs"] }
+mp4-atom = { version = "=0.17.1", default-features = false }
+
+[dev-dependencies]
+tempfile = "3"
