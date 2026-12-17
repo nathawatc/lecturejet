@@ -207,6 +207,63 @@ fn check_profile(name: &str, codec: &str, audio_codec: &str) {
 }
 
 #[test]
+fn fractional_cut_remnants_follow_the_container_clock() {
+    let dir = tempdir().unwrap();
+    let input = dir.path().join("source.mov");
+    // Offset 25 fps video by 1430 samples. At both cuts the leading image
+    // retains only 10 samples, distinguishable in MP4 but not on MKV's ms grid.
+    success(
+        Command::new("ffmpeg")
+            .args([
+                "-nostdin",
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=s=96x64:r=25:d=4",
+                "-f",
+                "lavfi",
+                "-i",
+                "aevalsrc='0.4*sin(2*PI*1000*t)*gte(mod(t,2),1)':s=48000:d=4",
+                "-vf",
+                "settb=1/48000,setpts=PTS+1430",
+                "-enc_time_base:v",
+                "1:48000",
+                "-fps_mode",
+                "passthrough",
+                "-c:v",
+                "libx264",
+                "-bf",
+                "0",
+                "-movie_timescale",
+                "48000",
+                "-c:a",
+                "pcm_s16le",
+            ])
+            .arg(&input)
+            .output()
+            .unwrap(),
+    );
+    for (name, tick) in [("out.mp4", 1), ("out.mkv", 1000)] {
+        success(render(&input, &[name]));
+        let boundary = |i: i64| {
+            let t = 29_792 + i * 40_000;
+            let kept = t - (t - 150_000).clamp(0, 700_000) - (t - 2_150_000).clamp(0, 700_000);
+            (kept + tick / 2) / tick * tick
+        };
+        let expected: Vec<_> = (0..100)
+            .filter_map(|i| {
+                let start = boundary(i);
+                let duration = boundary(i + 1) - start;
+                (duration > 0).then_some((start, duration))
+            })
+            .collect();
+        assert_eq!(video(&dir.path().join(name)), expected, "{name}");
+    }
+}
+
+#[test]
 fn linear_vfr_mp4() {
     check_profile("out.mp4", "h264", "aac");
 }

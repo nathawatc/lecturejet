@@ -1,5 +1,8 @@
 use crate::{Error, ff};
-use ff::format::context::{Output, StreamIo};
+use ff::{
+    Rescale,
+    format::context::{Output, StreamIo},
+};
 use std::{
     fs::File,
     os::unix::fs::MetadataExt,
@@ -91,6 +94,10 @@ impl Mux {
         })
     }
 
+    pub(crate) fn video_time_base(&self) -> ff::Rational {
+        self.video.stream
+    }
+
     pub(crate) fn write(&mut self, video: bool, mut packet: ff::Packet) -> Result<(), Error> {
         self.check_active()?;
         // A rejected packet must not be followed by a successful receipt, even
@@ -115,8 +122,25 @@ impl Mux {
                 packet.set_pts(Some(onset));
             }
         }
-        // Keep negative priming timestamps and skip/discard side data intact.
-        packet.rescale_ts(lane.encoder, lane.stream);
+        // Round absolute video boundaries, not durations: adjacent images must
+        // still share a boundary on the clock negotiated by the muxer.
+        if video {
+            let end = packet
+                .pts()
+                .and_then(|pts| pts.checked_add(packet.duration()))
+                .ok_or(Error::Invalid("invalid video packet end"))?
+                .rescale(lane.encoder, lane.stream);
+            packet.rescale_ts(lane.encoder, lane.stream);
+            let duration = packet
+                .pts()
+                .and_then(|pts| end.checked_sub(pts))
+                .filter(|&d| d > 0)
+                .ok_or(Error::Invalid("unrepresentable video interval"))?;
+            packet.set_duration(duration);
+        } else {
+            // Keep negative priming timestamps and skip/discard side data intact.
+            packet.rescale_ts(lane.encoder, lane.stream);
+        }
         let result = native::interleave(&mut self.output, &mut packet);
         check_cancel(&self.cancel)?;
         native::check_io(&mut self.output, false)?;

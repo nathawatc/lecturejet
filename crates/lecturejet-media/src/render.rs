@@ -175,7 +175,7 @@ fn render_impl<const SEEK: bool>(
     let (mut video, profile) = attempt?;
     let resident = video.resident();
     let common = audio_origin.min(video.first_pts());
-    video.set_origin(common);
+
     // Round once to the nearest audio sample. All subsequent audio PTS are sample counts.
     let offset = i64::try_from((i128::from(audio_origin) - i128::from(common) + 7) / 15)
         .map_err(|_| Error::Invalid("invalid audio start"))?;
@@ -193,7 +193,12 @@ fn render_impl<const SEEK: bool>(
     progress.rendering(0, &report.analysis, &profile);
     let mut trim = Trim::default();
     let mut frames = 0;
-    let mut next = video.next_packet()?;
+    let video_clock = mux.video_time_base();
+    let mut next_packet = || video.next_packet(common, video_clock);
+    let mut next = next_packet()?;
+    if next.is_none() {
+        return Err(Error::Invalid("no representable video frames"));
+    }
     let mut schedule = |packet: ff::Packet| -> Result<(), Error> {
         let dts = i128::from(packet.dts().ok_or(Error::Invalid("missing audio DTS"))?) * 15;
         while let Some(v) = &next {
@@ -202,7 +207,7 @@ fn render_impl<const SEEK: bool>(
             }
             mux.write(true, next.take().unwrap())?;
             frames += 1;
-            next = video.next_packet()?;
+            next = next_packet()?;
         }
         mux.write(false, packet)
     };
@@ -239,7 +244,7 @@ fn render_impl<const SEEK: bool>(
     while let Some(packet) = next {
         mux.write(true, packet)?;
         frames += 1;
-        next = video.next_packet()?;
+        next = next_packet()?;
     }
     let samples = audio.sent;
     let video_seeks = video.seeks();

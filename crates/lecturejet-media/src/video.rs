@@ -14,7 +14,9 @@ mod seek;
 pub(crate) mod seek_tests;
 
 use crate::{Error, ff, hw, native};
-use ff::{encoder::video::Encoder, format::Pixel, frame::Video as Frame, software::scaling};
+use ff::{
+    Rescale, encoder::video::Encoder, format::Pixel, frame::Video as Frame, software::scaling,
+};
 use lecturejet_core::EditPlan;
 use linear::{Display, Linear};
 use std::{
@@ -127,7 +129,6 @@ pub(crate) struct Video<'a> {
     feed: Feed,
     encoder: Encoder,
     first_pts: i64,
-    origin: Option<i64>,
     pending: Option<Display>,
     submitted: VecDeque<Display>,
     draining: bool,
@@ -198,7 +199,6 @@ impl<'a> Video<'a> {
             feed,
             encoder,
             first_pts: first.pts,
-            origin: None,
             pending: Some(first),
             submitted: VecDeque::with_capacity(MAX_DELAY),
             draining: false,
@@ -214,17 +214,16 @@ impl<'a> Video<'a> {
     pub(crate) fn first_pts(&self) -> i64 {
         self.first_pts
     }
-    pub(crate) fn set_origin(&mut self, origin: i64) {
-        self.origin = Some(origin);
-    }
+
     pub(crate) fn encoder(&self) -> &Encoder {
         &self.encoder
     }
 
-    pub(crate) fn next_packet(&mut self) -> Result<Option<ff::Packet>, Error> {
-        let origin = self
-            .origin
-            .ok_or(Error::Invalid("missing shared video origin"))?;
+    pub(crate) fn next_packet(
+        &mut self,
+        origin: i64,
+        stream: ff::Rational,
+    ) -> Result<Option<ff::Packet>, Error> {
         let mut packet = ff::Packet::empty();
         loop {
             if self.cancel.load(Ordering::Relaxed) {
@@ -271,6 +270,14 @@ impl<'a> Video<'a> {
                 .ok_or(Error::Invalid("invalid video output interval"))?;
             if self.source.frame.is_interlaced() {
                 return Err(Error::Invalid("interlaced video unsupported"));
+            }
+            // Omit sub-tick remnants before encoding, never by dropping a packet
+            // that subsequent images may reference. Keep scheduling on the original clock.
+            let clock = self.encoder.time_base();
+            if display.pts.rescale(clock, stream)
+                == (display.pts + display.duration).rescale(clock, stream)
+            {
+                continue;
             }
             #[cfg(test)]
             seek_tests::observe_video(&self.source.frame, display.pts, display.duration);
