@@ -137,7 +137,7 @@ impl Display {
         let seconds = samples as f64 / SAMPLE_RATE as f64;
         let total = total.filter(|&end| end > 0 && samples <= end);
         let elapsed = now.duration_since(self.started);
-        let rate = (samples > 0 && !elapsed.is_zero()).then(|| seconds / elapsed.as_secs_f64());
+        let rate = (samples > 0 && !elapsed.is_zero()).then_some(seconds / elapsed.as_secs_f64());
         let eta = total
             .zip(rate)
             .map(|(end, rate)| (end - samples) as f64 / SAMPLE_RATE as f64 / rate);
